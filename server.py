@@ -1,7 +1,8 @@
+import networkx as nx
 from fastapi import FastAPI
 from city_data import roads, closed_roads, hospitals, electricity
-import networkx as nx
 from city_data import junctions
+from city_data import traffic
 
 
 app = FastAPI()
@@ -25,10 +26,17 @@ def get_route():
     town.add_nodes_from(junctions)
     for road, (start, end) in roads.items():
         if road not in closed_roads:
-            town.add_edge(start, end)
+            town.add_edge(start, end, cars=traffic[road])
 
     hospital = hospitals["City Hospital"]
     if nx.has_path(town, "A1", hospital):
-        return {"route": nx.shortest_path(town, "A1", hospital)}
+        return {"route": nx.shortest_path(town, "A1", hospital, weight="cars")}
     return {"route": None, "message": "No route. Ambulance must wait."}
+
+@app.get("/traffic/{road}/{cars}")
+def set_traffic(road: str, cars: int):
+    if road not in roads:
+        return {"error": "No such road"}
+    traffic[road] = cars
+    return {"traffic": traffic}
 
