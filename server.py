@@ -1,8 +1,10 @@
 import networkx as nx
+import asyncio
 from fastapi import FastAPI
 from city_data import roads, closed_roads, hospitals, electricity
 from city_data import junctions
 from city_data import traffic
+from fastapi import WebSocket, WebSocketDisconnect
 
 
 app = FastAPI()
@@ -48,3 +50,15 @@ def set_power(junction: str, level: int):
     shortages = [j for j in electricity if electricity[j] < 50]
     return {"electricity": electricity, "shortages": shortages}
 
+@app.websocket("/ws")
+async def live_city(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            data = get_city()
+            data["traffic"] = traffic
+            data["route"] = get_route()["route"]
+            await websocket.send_json(data)
+            await asyncio.sleep(2)      # send every 2 seconds
+    except WebSocketDisconnect:
+        pass
