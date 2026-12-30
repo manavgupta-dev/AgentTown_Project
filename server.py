@@ -40,3 +40,11 @@ def set_traffic(road: str, cars: int):
     traffic[road] = cars
     return {"traffic": traffic}
 
+@app.get("/power/{junction}/{level}")
+def set_power(junction: str, level: int):
+    if junction not in electricity:
+        return {"error": "No such junction"}
+    electricity[junction] = level
+    shortages = [j for j in electricity if electricity[j] < 50]
+    return {"electricity": electricity, "shortages": shortages}
+
