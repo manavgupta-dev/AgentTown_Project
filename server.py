@@ -5,6 +5,8 @@ from city_data import roads, closed_roads, hospitals, electricity
 from city_data import junctions
 from city_data import traffic
 from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+
 
 
 app = FastAPI()
@@ -62,3 +64,10 @@ async def live_city(websocket: WebSocket):
             await asyncio.sleep(2)      # send every 2 seconds
     except WebSocketDisconnect:
         pass
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
