@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentTown | City response simulator</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1118;
+      --panel: #111b25;
+      --panel-soft: #15212c;
+      --line: #263644;
+      --muted: #91a1af;
+      --text: #edf4f7;
+      --mint: #64e3bf;
+      --blue: #71b7ff;
+      --amber: #ffca6a;
+      --red: #ff777d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.5 Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+    }
+    button, select { font: inherit; }
+    button { cursor: pointer; }
+    .shell { max-width: 1440px; margin: auto; padding: 26px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 22px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: #081610; background: var(--mint); font-size: 21px; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 19px; letter-spacing: -.3px; }
+    .subtitle, .muted { color: var(--muted); }
+    .subtitle { margin-top: 2px; font-size: 12px; }
+    .live { display: flex; align-items: center; gap: 8px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 999px; color: #b8c5ce; font-size: 12px; }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 10px #64e3bf88; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, .9fr); gap: 18px; align-items: start; }
+    .left, .right { display: grid; gap: 18px; }
+    .panel { overflow: hidden; border: 1px solid var(--line); border-radius: 15px; background: var(--panel); }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+    .panel-head h2 { font-size: 14px; font-weight: 650; }
+    .eyebrow { color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+    .map-wrap { padding: 10px 14px 0; background: radial-gradient(ellipse at 50% 43%, #182937 0, #111b25 71%); }
+    svg { display: block; width: 100%; height: auto; }
+    .road { stroke: #334655; stroke-width: 10; stroke-linecap: round; transition: stroke .25s, opacity .25s; }
+    .road-under { stroke: #1b2934; stroke-width: 17; stroke-linecap: round; }
+    .road.route { stroke: var(--mint); filter: drop-shadow(0 0 5px #64e3bf90); }
+    .road.closed { stroke: var(--red); stroke-dasharray: 5 8; opacity: .85; }
+    .road-label { fill: #9aabb7; font-size: 11px; text-anchor: middle; }
+    .junction { fill: #182631; stroke: #597080; stroke-width: 2; }
+    .junction.outage { stroke: var(--red); fill: #41252b; }
+    .junction-label { fill: #dce7ec; font-size: 12px; text-anchor: middle; }
+    .zone-label { fill: #637582; font-size: 11px; letter-spacing: 2px; }
+    .map-meta { display: flex; justify-content: space-between; gap: 8px; padding: 10px 6px 14px; color: var(--muted); font-size: 11px; }
+    .map-meta span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint); }
+    .legend-dot.red { background: var(--red); }
+    .legend-dot.blue { background: var(--blue); }
+    .controls { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; padding: 16px 18px; }
+    .control-label { display: block; margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+    select, .btn { min-height: 39px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-soft); color: var(--text); padding: 0 11px; }
+    select { width: 100%; }
+    .btn { transition: transform .15s, border-color .15s, background .15s; }
+    .btn:hover { transform: translateY(-1px); border-color: #4c6475; }
+    .btn.primary { border-color: #64e3bf66; background: #174136; color: #aaffdf; font-weight: 700; padding: 0 16px; }
+    .btn.secondary { color: #c0ccd3; }
+    .crisis-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 0 18px 16px; }
+    .crisis-btn { min-height: 34px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; background: #131f29; color: #bdc9d0; font-size: 12px; }
+    .crisis-btn.active { border-color: #a95459; background: #3a2228; color: #ffb0b2; }
+    .crisis-note { margin-left: auto; color: var(--muted); font-size: 11px; }
+    .agents { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 14px; }
+    .agent { min-height: 120px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: #121d27; }
+    .agent-top { display: flex; align-items: center; gap: 9px; }
+    .agent-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: #21313d; font-size: 16px; }
+    .agent-name { font-size: 12px; font-weight: 700; }
+    .agent-state { margin-left: auto; color: var(--muted); font-size: 10px; }
+    .agent-state.working { color: var(--amber); }
+    .agent-state.done { color: var(--mint); }
+    .agent-state.error { color: var(--red); }
+    .agent p { margin-top: 10px; color: #aebdc7; font-size: 11px; line-height: 1.5; }
+    .agent .proposal { color: #dce7ec; }
+    .coord-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 14px 18px; border-top: 1px solid var(--line); }
+    .coord-row strong { display: block; font-size: 12px; }
+    .coord-row small { color: var(--muted); font-size: 11px; }
+    .switch { position: relative; width: 42px; height: 24px; flex: 0 0 auto; }
+    .switch input { position: absolute; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+    .slider { position: absolute; inset: 0; pointer-events: none; border-radius: 99px; background: #354553; transition: .2s; }
+    .slider:before { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: white; content: ""; transition: .2s; }
+    .switch input:checked + .slider { background: #25876c; }
+    .switch input:checked + .slider:before { transform: translateX(18px); }
+    .outcome { padding: 16px 18px; }
+    .outcome-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 13px; }
+    .outcome-title strong { font-size: 13px; }
+    .badge { padding: 4px 8px; border-radius: 999px; background: #183a33; color: var(--mint); font-size: 10px; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .stat { padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: #121d27; }
+    .stat-label { color: var(--muted); font-size: 10px; }
+    .stat-value { margin-top: 3px; font-size: 19px; font-weight: 750; }
+    .stat-value small { color: var(--muted); font-size: 10px; font-weight: 500; }
+    .result-text { margin-top: 12px; color: #adbbc5; font-size: 11px; }
+    .timeline { padding: 3px 18px 17px; }
+    .event { display: grid; grid-template-columns: 54px 10px 1fr; gap: 9px; min-height: 38px; color: #b6c3cc; font-size: 11px; }
+    .event time { color: #70818e; font-variant-numeric: tabular-nums; }
+    .event-dot { position: relative; display: flex; justify-content: center; }
+    .event-dot:before { z-index: 1; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--mint); content: ""; }
+    .event-dot:after { position: absolute; top: 13px; bottom: 0; width: 1px; background: #2c3b47; content: ""; }
+    .event:last-child .event-dot:after { display: none; }
+    .empty { padding: 22px 0; color: var(--muted); text-align: center; font-size: 12px; }
+    .disclaimer { padding: 0 18px 15px; color: #788995; font-size: 10px; }
+    @media (max-width: 900px) {
+      .shell { padding: 16px; }
+      .layout { grid-template-columns: 1fr; }
+      .right { grid-template-columns: 1fr 1fr; align-items: start; }
+      .right > .panel:first-child { grid-column: 1 / -1; }
+    }
+    @media (max-width: 600px) {
+      .shell { padding: 12px; }
+      .controls { grid-template-columns: 1fr 1fr; }
+      .controls .primary { grid-column: 1 / -1; }
+      .right { grid-template-columns: 1fr; }
+      .right > .panel:first-child { grid-column: auto; }
+      .agents { grid-template-columns: 1fr; }
+      .crisis-note { width: 100%; margin-left: 0; }
+      .live { font-size: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">⌁</div>
+        <div>
+          <h1>AgentTown <span style="color:var(--muted);font-weight:500">/ response room</span></h1>
+          <p class="subtitle">A city simulation powered by collaborating agents</p>
+        </div>
+      </div>
+      <div class="live"><span class="live-dot"></span><span id="statusText">SIMULATION READY</span></div>
+    </header>
+
+    <div class="layout">
+      <section class="left">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>City operations map</h2>
+            <span class="eyebrow" id="mapStatus">ALL SYSTEMS NORMAL</span>
+          </div>
+          <div class="map-wrap">
+            <svg id="cityMap" viewBox="0 0 700 410" role="img" aria-label="Map showing a nine-junction city, roads, hospitals, and ambulance">
+              <text x="55" y="58" class="zone-label">NORTH DISTRICT</text>
+              <text x="55" y="190" class="zone-label">CENTRAL DISTRICT</text>
+              <text x="55" y="378" class="zone-label">SOUTH DISTRICT</text>
+              <g id="roads"></g>
+              <g id="routeLayer"></g>
+              <g id="services"></g>
+              <g id="junctions"></g>
+              <g id="ambulance" visibility="hidden">
+                <circle r="11" fill="#0b1118" stroke="#64e3bf" stroke-width="2"/>
+                <text x="0" y="4" text-anchor="middle" font-size="12">🚑</text>
+              </g>
+            </svg>
+            <div class="map-meta">
+              <span><i class="legend-dot"></i> Active route</span>
+              <span><i class="legend-dot red"></i> Crisis / closed road</span>
+              <span><i class="legend-dot blue"></i> Emergency service</span>
+            </div>
+          </div>
+          <div class="controls">
+            <div>
+              <label class="control-label" for="crisisSelect">Crisis scenario</label>
+              <select id="crisisSelect">
+                <option value="normal" selected>No crisis — normal operations</option>
+                <option value="blackout">Transformer failure — North District</option>
+                <option value="closure">Major road closure — R1</option>
+                <option value="both">Blackout + road closure — combined crisis</option>
+              </select>
+            </div>
+            <div>
+              <label class="control-label" for="modeSelect">Response mode</label>
+              <select id="modeSelect">
+                <option value="coordinated">Agents coordinate</option>
+                <option value="independent">Agents act independently</option>
+              </select>
+            </div>
+            <button class="btn primary" id="runButton">▶ Run response</button>
+          </div>
+          <div class="crisis-row">
+            <button class="crisis-btn" id="blackoutButton">⚡ Trigger blackout</button>
+            <button class="crisis-btn" id="closureButton">⛔ Close R1</button>
+            <button class="crisis-btn" id="resetButton">↻ Reset demo</button>
+            <span class="crisis-note">Choose a crisis, then run the agents.</span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Agent proposals</h2>
+            <span class="eyebrow">4 autonomous services</span>
+          </div>
+          <div class="agents">
+            <article class="agent" id="agent-emergency">
+              <div class="agent-top"><span class="agent-icon">🚑</span><span class="agent-name">Emergency</span><span class="agent-state">READY</span></div>
+              <p>Monitoring patient calls and hospital availability.</p>
+            </article>
+            <article class="agent" id="agent-electricity">
+              <div class="agent-top"><span class="agent-icon">⚡</span><span class="agent-name">Electricity</span><span class="agent-state">READY</span></div>
+              <p>Grid stable. One mobile backup unit available.</p>
+            </article>
+            <article class="agent" id="agent-traffic">
+              <div class="agent-top"><span class="agent-icon">🚦</span><span class="agent-name">Traffic</span><span class="agent-state">READY</span></div>
+              <p>Road network clear. Signal timing is normal.</p>
+            </article>
+            <article class="agent" id="agent-waste">
+              <div class="agent-top"><span class="agent-icon">♻️</span><span class="agent-name">Waste</span><span class="agent-state">READY</span></div>
+              <p>Collection trucks following their normal schedule.</p>
+            </article>
+          </div>
+          <div class="coord-row">
+            <div><strong>Show agent negotiation</strong><small>Let the coordinator resolve competing resource requests</small></div>
+            <label class="switch" aria-label="Toggle agent coordination">
+              <input id="coordToggle" type="checkbox" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+        </section>
+      </section>
+
+      <aside class="right">
+        <section class="panel">
+          <div class="panel-head"><h2>Response outcome</h2><span class="eyebrow">LATEST RUN</span></div>
+          <div class="outcome">
+            <div class="outcome-title"><strong id="outcomeHeadline">Waiting for a crisis</strong><span class="badge" id="outcomeBadge">READY</span></div>
+            <div class="stats">
+              <div class="stat"><div class="stat-label">Estimated arrival</div><div class="stat-value" id="arrivalValue">— <small>min</small></div></div>
+              <div class="stat"><div class="stat-label">Backup power sent to</div><div class="stat-value" id="powerValue" style="font-size:15px">—</div></div>
+            </div>
+            <p class="result-text" id="resultText">Trigger a blackout or close a road to watch the agents respond.</p>
+          </div>
+          <div class="timeline" id="timeline"><div class="empty">Agent decisions will appear here.</div></div>
+          <p class="disclaimer">Times are illustrative simulation estimates, not live city data.</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <script>
+    let points = {};
+    let roadData = [];
+    let mapLoadError = null;
+    let mapReady;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const roadsLayer = document.getElementById("roads");
+    const routeLayer = document.getElementById("routeLayer");
+    const servicesLayer = document.getElementById("services");
+    const junctionLayer = document.getElementById("junctions");
+    let animationTimer;
+    let running = false;
+
+    function svgElement(tag, attributes) {
+      const el = document.createElementNS(svgNS, tag);
+      Object.entries(attributes).forEach(([key, value]) => el.setAttribute(key, value));
+      return el;
+    }
+
+    function addServiceMarker(point, name, kind) {
+      const isHospital = kind === "hospital";
+      const offsetX = isHospital ? 17 : -20;
+      const offsetY = isHospital ? -25 : 25;
+      const group = svgElement("g", { transform: `translate(${point.x + offsetX} ${point.y + offsetY})` });
+      group.appendChild(svgElement("rect", {
+        x: -10,
+        y: -10,
+        width: 20,
+        height: 20,
+        rx: 6,
+        fill: isHospital ? "#40262d" : "#1a3a34",
+        stroke: isHospital ? "#ff858a" : "#64e3bf"
+      }));
+      const symbol = svgElement("text", { x: 0, y: 4, "text-anchor": "middle", fill: "#edf4f7", "font-size": 12 });
+      symbol.textContent = isHospital ? "+" : "A";
+      group.appendChild(symbol);
+      const label = svgElement("text", {
+        x: isHospital ? 13 : -12,
+        y: isHospital ? 4 : 24,
+        class: "junction-label",
+        "text-anchor": isHospital ? "start" : "end"
+      });
+      label.textContent = name;
+      group.appendChild(label);
+      servicesLayer.appendChild(group);
+    }
+
+    function renderMap(map) {
+      points = Object.fromEntries(map.junctions.map(node => [node.id, node]));
+      roadData = map.roads.map(road => ({
+        ...road,
+        a: road.start,
+        b: road.end
+      }));
+      roadsLayer.replaceChildren();
+      servicesLayer.replaceChildren();
+      junctionLayer.replaceChildren();
+
+      roadData.forEach(road => {
+        const a = points[road.a], b = points[road.b];
+        roadsLayer.appendChild(svgElement("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "road-under" }));
+        roadsLayer.appendChild(svgElement("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "road", id: `road-${road.id}` }));
+        const horizontal = a.y === b.y;
+        const label = svgElement("text", {
+          x: (a.x + b.x) / 2 + (horizontal ? 0 : 12),
+          y: (a.y + b.y) / 2 - (horizontal ? 10 : 0),
+          class: "road-label",
+          id: `label-${road.id}`
+        });
+        label.textContent = road.id;
+        roadsLayer.appendChild(label);
+      });
+
+      map.junctions.forEach(node => {
+        const group = svgElement("g", { transform: `translate(${node.x} ${node.y})` });
+        group.appendChild(svgElement("circle", { r: 12, class: "junction", id: `junction-${node.id}` }));
+        const label = svgElement("text", { x: 0, y: 27, class: "junction-label" });
+        label.textContent = node.id;
+        group.appendChild(label);
+        junctionLayer.appendChild(group);
+      });
+
+      map.hospitals.forEach(hospital => {
+        addServiceMarker(points[hospital.junction], hospital.name, "hospital");
+      });
+      addServiceMarker(points[map.ambulance_base], "Ambulance base", "base");
+      syncCrisisUI();
+    }
+
+    async function loadMap() {
+      const response = await fetch("/agents/map");
+      if (!response.ok) {
+        throw new Error("The city map could not be loaded from the backend.");
+      }
+      renderMap(await response.json());
+    }
+
+    function currentCrisis() {
+      return document.getElementById("crisisSelect").value;
+    }
+    function isBlackout() { return currentCrisis() === "blackout" || currentCrisis() === "both"; }
+    function isClosure() { return currentCrisis() === "closure" || currentCrisis() === "both"; }
+    function syncCrisisUI() {
+      const blackout = isBlackout(), closure = isClosure();
+      document.getElementById("blackoutButton").classList.toggle("active", blackout);
+      document.getElementById("closureButton").classList.toggle("active", closure);
+      document.getElementById("mapStatus").textContent = blackout && closure ? "MULTIPLE CRISES" : blackout ? "NORTH DISTRICT BLACKOUT" : closure ? "ROAD NETWORK DISRUPTED" : "ALL SYSTEMS NORMAL";
+      const northJunction = document.getElementById("junction-A3");
+      if (northJunction) northJunction.classList.toggle("outage", blackout);
+      roadData.forEach(road => {
+        const roadElement = document.getElementById(`road-${road.id}`);
+        if (roadElement) roadElement.classList.toggle("closed", closure && road.id === "R1");
+      });
+    }
+    document.getElementById("crisisSelect").addEventListener("change", syncCrisisUI);
+    document.getElementById("blackoutButton").addEventListener("click", () => {
+      document.getElementById("crisisSelect").value = isBlackout() ? (isClosure() ? "closure" : "blackout") : (isClosure() ? "both" : "blackout");
+      syncCrisisUI();
+    });
+    document.getElementById("closureButton").addEventListener("click", () => {
+      document.getElementById("crisisSelect").value = isClosure() ? (isBlackout() ? "blackout" : "closure") : (isBlackout() ? "both" : "closure");
+      syncCrisisUI();
+    });
+    document.getElementById("coordToggle").addEventListener("change", event => {
+      document.getElementById("modeSelect").value = event.target.checked ? "coordinated" : "independent";
+    });
+    document.getElementById("modeSelect").addEventListener("change", event => {
+      document.getElementById("coordToggle").checked = event.target.value === "coordinated";
+    });
+
+    function setAgent(id, state, message, proposal) {
+      const card = document.getElementById(`agent-${id}`);
+      const stateEl = card.querySelector(".agent-state");
+      stateEl.textContent = state;
+      stateEl.className = `agent-state ${state === "DECIDING" ? "working" : state === "DONE" ? "done" : state === "ERROR" ? "error" : ""}`;
+      card.querySelector("p").innerHTML = proposal ? `${message}<br><span class="proposal">${proposal}</span>` : message;
+    }
+
+    function addEvent(seconds, text) {
+      const timeline = document.getElementById("timeline");
+      if (timeline.querySelector(".empty")) timeline.innerHTML = "";
+      const event = document.createElement("div");
+      event.className = "event";
+      const time = document.createElement("time");
+      time.textContent = `T+${String(seconds).padStart(2, "0")}s`;
+      const dot = document.createElement("span");
+      dot.className = "event-dot";
+      const message = document.createElement("span");
+      message.textContent = text;
+      event.append(time, dot, message);
+      timeline.prepend(event);
+    }
+
+    function drawRoute(route) {
+      routeLayer.replaceChildren();
+      roadData.forEach(road => document.getElementById(`road-${road.id}`).classList.toggle("route", route.roads.includes(road.id)));
+      const pathPoints = route.nodes.map(node => points[node]);
+      const d = pathPoints.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
+      const routeLine = svgElement("path", { d, fill: "none", stroke: "#64e3bf", "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round", "stroke-dasharray": "8 8", opacity: ".85" });
+      routeLayer.appendChild(routeLine);
+      const ambulance = document.getElementById("ambulance");
+      ambulance.setAttribute("visibility", "visible");
+      if (animationTimer) clearInterval(animationTimer);
+      let progress = 0;
+      const length = routeLine.getTotalLength();
+      animationTimer = setInterval(() => {
+        progress = Math.min(progress + 0.035, 1);
+        const point = routeLine.getPointAtLength(length * progress);
+        ambulance.setAttribute("transform", `translate(${point.x} ${point.y})`);
+        if (progress >= 1) clearInterval(animationTimer);
+      }, 45);
+    }
+
+    function resetAgents() {
+      setAgent("emergency", "READY", "Monitoring patient calls and hospital availability.");
+      setAgent("electricity", "READY", "Grid stable. One mobile backup unit available.");
+      setAgent("traffic", "READY", "Road network clear. Signal timing is normal.");
+      setAgent("waste", "READY", "Collection trucks following their normal schedule.");
+    }
+
+    async function runResponse() {
+      if (running) return;
+      running = true;
+      const button = document.getElementById("runButton");
+      button.disabled = true;
+      button.textContent = "Agents responding…";
+      routeLayer.replaceChildren();
+      document.getElementById("timeline").innerHTML = '<div class="empty">Agents are observing the crisis…</div>';
+      document.getElementById("statusText").textContent = "AGENTS RESPONDING";
+      document.getElementById("outcomeBadge").textContent = "IN PROGRESS";
+      document.getElementById("outcomeHeadline").textContent = "Agents are negotiating";
+      document.getElementById("arrivalValue").innerHTML = "… <small>min</small>";
+      resetAgents();
+      syncCrisisUI();
+
+      const coordinated = document.getElementById("modeSelect").value === "coordinated";
+      const crisis = document.getElementById("crisisSelect").value;
+      ["emergency", "electricity", "traffic", "waste"].forEach(id => {
+        setAgent(id, "DECIDING", "Observing the crisis and preparing a response.");
+      });
+
+      try {
+        await mapReady;
+        if (mapLoadError) {
+          throw mapLoadError;
+        }
+        const response = await fetch("/agents/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ crisis, coordinated })
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.detail || "The simulation request failed.");
+        }
+
+        result.agents.forEach(agent => {
+          setAgent(agent.id, agent.status, agent.message, agent.proposal);
+        });
+        document.getElementById("timeline").replaceChildren();
+        result.events.forEach(event => addEvent(event.time, event.message));
+        drawRoute(result.route);
+        document.getElementById("arrivalValue").innerHTML = `${result.arrival_minutes} <small>min</small>`;
+        document.getElementById("powerValue").textContent = result.backup_target === "none" ? "Not needed" : result.backup_target;
+        document.getElementById("outcomeHeadline").textContent = `Ambulance routed to ${result.destination.hospital}`;
+        document.getElementById("resultText").textContent = `${result.route.nodes.join(" → ")} via ${result.route.roads.join(", ")}. ${result.summary}`;
+        document.getElementById("outcomeBadge").textContent = coordinated ? "COORDINATED" : "INDEPENDENT";
+        document.getElementById("statusText").textContent = "RESPONSE COMPLETE";
+      } catch (error) {
+        ["emergency", "electricity", "traffic", "waste"].forEach(id => {
+          setAgent(id, "ERROR", "Could not get a decision from the Python simulation.");
+        });
+        document.getElementById("outcomeBadge").textContent = "ERROR";
+        document.getElementById("outcomeHeadline").textContent = "Simulation unavailable";
+        document.getElementById("resultText").textContent = `${error.message} Start the FastAPI server, then open this page at http://127.0.0.1:8000/.`;
+        document.getElementById("statusText").textContent = "BACKEND ERROR";
+      } finally {
+        running = false;
+        button.disabled = false;
+        button.textContent = "▶ Run again";
+      }
+    }
+
+    document.getElementById("runButton").addEventListener("click", runResponse);
+    document.getElementById("resetButton").addEventListener("click", () => {
+      if (animationTimer) clearInterval(animationTimer);
+      running = false;
+      document.getElementById("crisisSelect").value = "normal";
+      document.getElementById("modeSelect").value = "coordinated";
+      document.getElementById("coordToggle").checked = true;
+      document.getElementById("runButton").disabled = false;
+      document.getElementById("runButton").textContent = "▶ Run response";
+      document.getElementById("statusText").textContent = "SIMULATION READY";
+      document.getElementById("outcomeBadge").textContent = "READY";
+      document.getElementById("outcomeHeadline").textContent = "Waiting for a crisis";
+      document.getElementById("arrivalValue").innerHTML = "— <small>min</small>";
+      document.getElementById("powerValue").textContent = "—";
+      document.getElementById("resultText").textContent = "Trigger a blackout or close a road to watch the agents respond.";
+      document.getElementById("timeline").innerHTML = '<div class="empty">Agent decisions will appear here.</div>';
+      document.getElementById("ambulance").setAttribute("visibility", "hidden");
+      routeLayer.replaceChildren();
+      roadData.forEach(road => document.getElementById(`road-${road.id}`).classList.remove("route"));
+      syncCrisisUI();
+      resetAgents();
+    });
+
+    mapReady = loadMap().catch(error => {
+      mapLoadError = error;
+      document.getElementById("statusText").textContent = "MAP API ERROR";
+    });
+    syncCrisisUI();
+  </script>
+</body>
+</html>

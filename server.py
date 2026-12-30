@@ -1,15 +1,44 @@
 import networkx as nx
 import asyncio
-from fastapi import FastAPI
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI, HTTPException
 from city_data import roads, closed_roads, hospitals, electricity
 from city_data import junctions
 from city_data import traffic
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from simulation import get_simulation_map, run_agent_simulation
 
 
 
 app = FastAPI()
+
+
+class AgentRunRequest(BaseModel):
+    crisis: Literal["normal", "blackout", "closure", "both"] = "normal"
+    coordinated: bool = True
+
+
+@app.get("/")
+def get_demo():
+    return FileResponse(Path(__file__).with_name("agenttown_demo.html"))
+
+
+@app.get("/agents/map")
+def get_agent_map():
+    return get_simulation_map()
+
+
+@app.post("/agents/run")
+def run_agents(request: AgentRunRequest):
+    try:
+        return run_agent_simulation(request.crisis, request.coordinated)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
 
 @app.get("/city")
 def get_city():
