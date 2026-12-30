@@ -71,3 +71,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+start_traffic = dict(traffic)            # copies of the starting values
+start_electricity = dict(electricity)
+
+@app.get("/open/{road}")
+def open_road(road: str):
+    if road in closed_roads:
+        closed_roads.remove(road)
+    return {"closed_roads": closed_roads}
+
+@app.get("/reset")
+def reset_city():
+    closed_roads.clear()
+    traffic.update(start_traffic)
+    electricity.update(start_electricity)
+    return {"message": "City reset"}
