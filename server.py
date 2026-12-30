@@ -60,6 +60,7 @@ async def live_city(websocket: WebSocket):
             data = get_city()
             data["traffic"] = traffic
             data["route"] = get_route()["route"]
+            data["decisions"] = decision_log[-5:]   # this is the new line
             await websocket.send_json(data)
             await asyncio.sleep(2)      # send every 2 seconds
     except WebSocketDisconnect:
@@ -87,3 +88,18 @@ def reset_city():
     traffic.update(start_traffic)
     electricity.update(start_electricity)
     return {"message": "City reset"}
+
+decision_log = []
+
+@app.post("/decision")
+def check_decision(decision: dict):
+    route = decision.get("route") or []
+    if not route or route[0] != "A1" or route[-1] != hospitals["City Hospital"]:
+        return {"status": "rejected", "why": "Route must go from A1 to the hospital"}
+    for a, b in zip(route, route[1:]):
+        usable = [r for r, ends in roads.items()
+                  if set(ends) == {a, b} and r not in closed_roads]
+        if not usable:
+            return {"status": "rejected", "why": f"No open road from {a} to {b}"}
+    decision_log.append(decision)
+    return {"status": "accepted"}
