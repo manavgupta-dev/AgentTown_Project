@@ -382,10 +382,11 @@ export function SimMapPreview({
           </button>
         </div>
 
-        {/* SVG Scene */}
+        {/* SVG Scene — tightly cropped viewBox so entire 2.5D city including South Hospital fits cleanly */}
         <svg
-          viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
-          className="h-auto w-full"
+          viewBox="12 40 836 500"
+          preserveAspectRatio="xMidYMid meet"
+          className="block h-auto w-full max-h-[calc(100vh-248px)] min-h-[300px]"
           role="img"
           aria-label="2.5D isometric AgentTown 9-junction smart city map"
         >

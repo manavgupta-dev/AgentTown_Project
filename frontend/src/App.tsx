@@ -8,6 +8,7 @@ import type { ConnectionState, ViewId } from './types/city';
 
 export function App() {
   const [activeView, setActiveView] = useState<ViewId>('crisis-simulator');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [apiState, setApiState] = useState<ConnectionState>('connecting');
   const [refreshToken, setRefreshToken] = useState(0);
@@ -58,6 +59,8 @@ export function App() {
         onSelectView={setActiveView}
         apiState={apiState}
         wsState={wsStatus}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -72,7 +75,7 @@ export function App() {
           refreshing={headerState === 'connecting'}
         />
 
-        <main className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-3.5 sm:px-5 lg:px-6">
           {activeView === 'crisis-simulator' ? (
             <CrisisSimulatorView
               onConnectionChange={handleApiStateChange}
