@@ -1,27 +1,30 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
+  Activity,
   Ambulance,
   CheckCircle2,
   Clock,
   Hospital,
-  Info,
+  Layers,
   Loader2,
   MapPin,
   Play,
   Recycle,
   RotateCcw,
   Scale,
+  Sparkles,
   TrafficCone,
   Zap,
 } from 'lucide-react';
 import { agentApi, ApiError } from '../api/client';
 import { AgentCard } from '../components/crisis/AgentCard';
 import { AgentCommFeed } from '../components/crisis/AgentCommFeed';
-import { AgentDetailModal } from '../components/crisis/AgentDetailModal';
 import { AgentNegotiationFlow } from '../components/crisis/AgentNegotiationFlow';
-import { ComparisonModal } from '../components/crisis/ComparisonModal';
-import { type ComparisonPair } from '../components/crisis/ModeComparison';
+import {
+  ModeComparison,
+  type ComparisonPair,
+} from '../components/crisis/ModeComparison';
 import {
   RunHistoryTable,
   type RunHistoryEntry,
@@ -45,96 +48,86 @@ import type {
 } from '../types/city';
 
 interface CrisisSimulatorViewProps {
-  /** 'simple' renders the city-first game view; 'advanced' renders technical panels. */
-  mode: 'simple' | 'advanced';
   onConnectionChange: (state: ConnectionState) => void;
   refreshToken: number;
 }
 
+type UiMode = 'simple' | 'advanced';
+
 const SCENARIO_OPTIONS: Array<{
   value: CrisisScenario;
   label: string;
+  desc: string;
   icon: typeof CheckCircle2;
-  activeClass: string;
-  iconClass: string;
+  accent: string;
 }> = [
   {
     value: 'normal',
-    label: 'Normal',
+    label: 'Normal Operations',
+    desc: 'All roads open, power stable',
     icon: CheckCircle2,
-    activeClass: 'border-emerald-400/50 bg-emerald-500/18 text-emerald-200 shadow-[0_0_18px_-8px_rgba(16,185,129,0.9)]',
-    iconClass: 'text-emerald-300',
+    accent: 'text-emerald-300',
   },
   {
     value: 'closure',
     label: 'Road Closure',
+    desc: 'Main road blocked',
     icon: TrafficCone,
-    activeClass: 'border-rose-400/50 bg-rose-500/18 text-rose-200 shadow-[0_0_18px_-8px_rgba(244,63,94,0.85)]',
-    iconClass: 'text-rose-300',
+    accent: 'text-cyan-300',
   },
   {
     value: 'blackout',
-    label: 'Power Cut',
+    label: 'Power Failure',
+    desc: 'North District outage',
     icon: Zap,
-    activeClass: 'border-amber-400/50 bg-amber-500/18 text-amber-200 shadow-[0_0_18px_-8px_rgba(245,158,11,0.85)]',
-    iconClass: 'text-amber-300',
+    accent: 'text-amber-300',
   },
   {
     value: 'both',
-    label: 'Combined Crisis',
+    label: 'Combined Emergency',
+    desc: 'Power outage + road blocked',
     icon: Ambulance,
-    activeClass: 'border-rose-400/60 bg-gradient-to-r from-rose-500/20 to-amber-500/20 text-white shadow-[0_0_20px_-8px_rgba(244,63,94,0.9)]',
-    iconClass: 'text-rose-300',
+    accent: 'text-rose-300',
   },
 ];
 
-const AGENT_INFO: Record<
+const SIMPLE_AGENT_INFO: Record<
   AgentId,
   {
     name: string;
-    whatItDoes: string;
     idleText: string;
     icon: typeof Ambulance;
-    accentColor: string;
     iconBg: string;
-    activeBorder: string;
+    highlightRing: string;
   }
 > = {
   emergency: {
-    name: 'Emergency',
-    whatItDoes: 'Dispatches the ambulance and picks the safest hospital.',
-    idleText: 'Standby',
+    name: 'Emergency Agent',
+    idleText: 'Ready for dispatch.',
     icon: Ambulance,
-    accentColor: 'text-rose-300',
-    iconBg: 'bg-rose-500/15 text-rose-300 border-rose-500/25',
-    activeBorder: 'border-rose-400/70 bg-rose-500/12 shadow-[0_0_18px_-8px_rgba(251,113,133,0.9)]',
+    iconBg: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/25',
+    highlightRing: 'ring-1 ring-rose-400/70 shadow-[0_0_20px_-8px_rgba(251,113,133,0.75)]',
   },
   traffic: {
-    name: 'Traffic',
-    whatItDoes: 'Monitors roads and finds detours around closures.',
-    idleText: 'Clear',
+    name: 'Traffic Agent',
+    idleText: 'Monitoring open roads.',
     icon: TrafficCone,
-    accentColor: 'text-cyan-300',
-    iconBg: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/25',
-    activeBorder: 'border-cyan-400/70 bg-cyan-500/12 shadow-[0_0_18px_-8px_rgba(34,211,238,0.9)]',
+    iconBg: 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/25',
+    highlightRing: 'ring-1 ring-cyan-400/70 shadow-[0_0_20px_-8px_rgba(34,211,238,0.75)]',
   },
   electricity: {
-    name: 'Electricity',
-    whatItDoes: 'Monitors power and allocates the mobile backup unit.',
-    idleText: 'Stable',
+    name: 'Electricity Agent',
+    idleText: 'Backup unit on standby.',
     icon: Zap,
-    accentColor: 'text-amber-300',
-    iconBg: 'bg-amber-500/15 text-amber-300 border-amber-500/25',
-    activeBorder: 'border-amber-400/70 bg-amber-500/12 shadow-[0_0_18px_-8px_rgba(251,191,36,0.9)]',
+    iconBg: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/25',
+    highlightRing: 'ring-1 ring-amber-400/70 shadow-[0_0_20px_-8px_rgba(251,191,36,0.75)]',
   },
   waste: {
-    name: 'Waste',
-    whatItDoes: 'Clears collection trucks from the emergency corridor.',
-    idleText: 'Scheduled',
+    name: 'Waste Management Agent',
+    idleText: 'Trucks on normal schedule.',
     icon: Recycle,
-    accentColor: 'text-emerald-300',
-    iconBg: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25',
-    activeBorder: 'border-emerald-400/70 bg-emerald-500/12 shadow-[0_0_18px_-8px_rgba(52,211,153,0.9)]',
+    iconBg: 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/25',
+    highlightRing: 'ring-1 ring-emerald-400/70 shadow-[0_0_20px_-8px_rgba(52,211,153,0.75)]',
   },
 };
 
@@ -161,38 +154,7 @@ function makeHistoryEntry(
   };
 }
 
-/** Short, factual status line derived directly from each actual backend AgentReport. */
-function getShortAgentStatus(id: AgentId, result: AgentRunResponse | null, running: boolean): string {
-  if (running) return 'Thinking…';
-  if (!result) return AGENT_INFO[id].idleText;
-  const rep = result.agents.find((a) => a.id === id);
-  if (!rep) return AGENT_INFO[id].idleText;
-  const lower = rep.message.toLowerCase();
-
-  if (id === 'emergency') {
-    if (lower.includes('divert')) return `Diverted → ${result.destination.hospital}`;
-    return `→ ${result.destination.hospital}`;
-  }
-  if (id === 'traffic') {
-    if (lower.includes('closed')) return 'Rerouted';
-    if (lower.includes('dark')) return 'Signals dark';
-    if (lower.includes('restored')) return 'Signals powered';
-    return 'Route ready';
-  }
-  if (id === 'electricity') {
-    if (result.backup_target === 'none') return 'Grid stable';
-    return `Backup → ${result.backup_target}`;
-  }
-  if (id === 'waste') {
-    if (lower.includes('obstruct') || lower.includes('remained')) return 'Blocking R10';
-    if (lower.includes('pulled aside')) return 'Cleared path';
-    return 'No conflict';
-  }
-  return rep.status;
-}
-
 export function CrisisSimulatorView({
-  mode,
   onConnectionChange,
   refreshToken,
 }: CrisisSimulatorViewProps) {
@@ -200,6 +162,7 @@ export function CrisisSimulatorView({
   const [mapLoading, setMapLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
 
+  const [uiMode, setUiMode] = useState<UiMode>('simple');
   const [scenario, setScenario] = useState<CrisisScenario>('normal');
   const [teamwork, setTeamwork] = useState(true);
 
@@ -207,19 +170,15 @@ export function CrisisSimulatorView({
   const [runError, setRunError] = useState<string | null>(null);
   const [result, setResult] = useState<AgentRunResponse | null>(null);
 
-  // Comparison modal
+  // Compare Results state
   const [comparing, setComparing] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
   const [comparison, setComparison] = useState<ComparisonPair | null>(null);
-  const [compareModalOpen, setCompareModalOpen] = useState(false);
 
-  // Agent detail modal (when clicking any agent pill in Simple Mode)
-  const [inspectAgentId, setInspectAgentId] = useState<AgentId | null>(null);
-
-  // Session run history (shown in Advanced Details)
+  // Session run history (Advanced Mode)
   const [history, setHistory] = useState<RunHistoryEntry[]>([]);
 
-  // Synchronized simulation replay
+  // Synchronized simulation replay & filtering
   const [activeStepIndex, setActiveStepIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [selectedActor, setSelectedActor] = useState<CityActorId | 'all'>('all');
@@ -246,7 +205,7 @@ export function CrisisSimulatorView({
       const msg =
         err instanceof ApiError
           ? err.detail
-          : 'Could not reach the simulation backend on port 8000.';
+          : 'Could not load the city map from the backend.';
       setMapError(msg);
       onConnectionChange('error');
     } finally {
@@ -258,7 +217,6 @@ export function CrisisSimulatorView({
     void fetchMap();
   }, [fetchMap, refreshToken]);
 
-  // Auto-advance replay steps so agent indicators pulse in real time with actual backend events
   useEffect(() => {
     if (!isPlaying || parsedEvents.length === 0) return;
     if (activeStepIndex >= parsedEvents.length - 1) {
@@ -301,7 +259,7 @@ export function CrisisSimulatorView({
       const msg =
         err instanceof ApiError
           ? err.detail
-          : 'Simulation could not complete. Please verify the backend is running.';
+          : 'Could not run simulation. Check the backend connection.';
       setRunError(msg);
       onConnectionChange('error');
     } finally {
@@ -327,7 +285,6 @@ export function CrisisSimulatorView({
         independent,
         coordinated: coord,
       });
-      setCompareModalOpen(true);
       appendHistory([
         makeHistoryEntry(coord, 'cmp-on'),
         makeHistoryEntry(independent, 'cmp-off'),
@@ -337,7 +294,7 @@ export function CrisisSimulatorView({
       const msg =
         err instanceof ApiError
           ? err.detail
-          : 'Could not compare both modes. Your current city state was preserved.';
+          : 'Comparison failed. Existing city state was preserved.';
       setCompareError(msg);
       onConnectionChange('error');
     } finally {
@@ -350,7 +307,6 @@ export function CrisisSimulatorView({
     setTeamwork(true);
     setResult(null);
     setComparison(null);
-    setCompareModalOpen(false);
     setRunError(null);
     setCompareError(null);
     setActiveStepIndex(0);
@@ -389,7 +345,7 @@ export function CrisisSimulatorView({
       return {
         statusLabel: 'WORKING',
         statusTone: 'working' as const,
-        message: 'Evaluating the situation and preparing a decision…',
+        message: 'Evaluating conditions and preparing a proposal…',
         proposal: undefined,
       };
     }
@@ -397,7 +353,7 @@ export function CrisisSimulatorView({
       return {
         statusLabel: 'ERROR',
         statusTone: 'error' as const,
-        message: 'Could not load a decision from the simulator.',
+        message: 'Unable to load decision from backend.',
         proposal: undefined,
       };
     }
@@ -406,7 +362,7 @@ export function CrisisSimulatorView({
       return {
         statusLabel: 'READY',
         statusTone: 'neutral' as const,
-        message: AGENT_INFO[id].whatItDoes,
+        message: SIMPLE_AGENT_INFO[id].idleText,
         proposal: undefined,
       };
     }
@@ -425,98 +381,188 @@ export function CrisisSimulatorView({
   };
 
   const busy = running || comparing;
-  const inspectedReport = inspectAgentId
-    ? result?.agents.find((a) => a.id === inspectAgentId)
-    : undefined;
 
-  /* ------------------------------------------------------------------------ */
-  /*  A. SIMPLE CITY-FIRST SIMULATION GAME VIEW (DEFAULT)                     */
-  /* ------------------------------------------------------------------------ */
-  if (mode === 'simple') {
-    return (
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.2 }}
-        className="mx-auto flex w-full max-w-[1440px] flex-col gap-3"
-      >
-        {/* Minimal Title + Horizontal Scenario Buttons */}
-        <div className="flex flex-col items-center justify-between gap-2.5 lg:flex-row">
-          <div className="text-center lg:text-left">
-            <div className="flex flex-wrap items-baseline justify-center gap-x-2.5 lg:justify-start">
-              <h1 className="text-lg font-bold tracking-tight text-white">
-                AgentTown
-              </h1>
-              <span className="text-xs font-medium text-emerald-300/90">
-                A city that thinks together.
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              Create a crisis. Watch the agents respond.
-            </p>
-          </div>
-
-          {/* 4 Compact Horizontal Scenario Pills */}
-          <div
-            className="flex flex-wrap items-center justify-center gap-1.5"
-            role="group"
-            aria-label="Choose crisis scenario"
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="space-y-3"
+    >
+      {/* Mode Bar — clean Simple / Advanced switch */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-slate-400">
+          {uiMode === 'simple'
+            ? 'Choose a crisis on the right and start the simulation.'
+            : 'Technical view: road/junction IDs, negotiation network, feed replay, and run history.'}
+        </p>
+        <div
+          className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-[#0a1220] p-0.5"
+          role="group"
+          aria-label="Dashboard mode"
+        >
+          <button
+            type="button"
+            onClick={() => setUiMode('simple')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-[11px] font-semibold transition',
+              uiMode === 'simple'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'text-slate-400 hover:text-slate-200',
+            )}
           >
-            {SCENARIO_OPTIONS.map((opt) => {
-              const Icon = opt.icon;
-              const selected = scenario === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setScenario(opt.value)}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60',
-                    selected
-                      ? opt.activeClass
-                      : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 hover:text-white',
-                  )}
-                >
-                  <Icon className={cn('h-3.5 w-3.5', selected ? '' : opt.iconClass)} />
-                  {opt.label}
-                </button>
-              );
-            })}
+            <Sparkles className="h-3 w-3" />
+            Simple Mode
+          </button>
+          <button
+            type="button"
+            onClick={() => setUiMode('advanced')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-[11px] font-semibold transition',
+              uiMode === 'advanced'
+                ? 'bg-cyan-500/20 text-cyan-300'
+                : 'text-slate-400 hover:text-slate-200',
+            )}
+          >
+            <Layers className="h-3 w-3" />
+            Advanced Mode
+          </button>
+        </div>
+      </div>
+
+      {/* Error Banners */}
+      {mapError && (
+        <ErrorBanner
+          title="Could not load city map"
+          message={mapError}
+          onRetry={() => void fetchMap()}
+        />
+      )}
+      {runError && (
+        <ErrorBanner
+          title="Simulation failed"
+          message={runError}
+          onRetry={() => void handleRun()}
+          retryLabel="Try again"
+        />
+      )}
+      {compareError && (
+        <ErrorBanner
+          title="Comparison failed"
+          message={compareError}
+          onRetry={() => void handleCompare()}
+          retryLabel="Retry"
+        />
+      )}
+
+      {/* 4 TOP RESULT CARDS (Always visible with waiting states before simulation) */}
+      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <div className="glass-panel rounded-xl px-4 py-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium text-slate-400">
+              Ambulance Arrival
+            </p>
+            <Clock className="h-3.5 w-3.5 text-emerald-300" />
           </div>
+          <p className="mt-0.5 text-lg font-bold tracking-tight text-white">
+            {result ? `${result.arrival_minutes} min` : '—'}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            {result
+              ? result.coordinated
+                ? 'With teamwork'
+                : 'Without teamwork'
+              : 'Waiting for run'}
+          </p>
         </div>
 
-        {/* Inline Errors */}
-        {mapError && (
-          <ErrorBanner
-            title="City map unavailable"
-            message={mapError}
-            onRetry={() => void fetchMap()}
-          />
-        )}
-        {runError && (
-          <ErrorBanner
-            title="Simulation failed"
-            message={runError}
-            onRetry={() => void handleRun()}
-            retryLabel="Try again"
-          />
-        )}
-        {compareError && (
-          <ErrorBanner
-            title="Comparison failed"
-            message={compareError}
-            onRetry={() => void handleCompare()}
-            retryLabel="Retry"
-          />
-        )}
+        <div className="glass-panel rounded-xl px-4 py-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium text-slate-400">
+              Destination Hospital
+            </p>
+            <Hospital className="h-3.5 w-3.5 text-sky-300" />
+          </div>
+          <p className="mt-0.5 truncate text-lg font-bold tracking-tight text-white">
+            {result ? result.destination.hospital : '—'}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            {result
+              ? uiMode === 'advanced'
+                ? `Junction ${result.destination.junction}`
+                : 'Assigned hospital'
+              : 'Waiting for run'}
+          </p>
+        </div>
 
-        {/* MAIN ATTRACTION: Full-Width Clean 2.5D Miniature City */}
-        <section className="w-full">
+        <div className="glass-panel rounded-xl px-4 py-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium text-slate-400">
+              Backup Power
+            </p>
+            <Zap className="h-3.5 w-3.5 text-amber-300" />
+          </div>
+          <p className="mt-0.5 truncate text-lg font-bold tracking-tight text-white">
+            {result
+              ? result.backup_target === 'none'
+                ? 'Not needed'
+                : result.backup_target
+              : '—'}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            {result
+              ? result.backup_target === 'none'
+                ? 'Grid stable'
+                : 'Generator assigned'
+              : 'Waiting for run'}
+          </p>
+        </div>
+
+        <div className="glass-panel rounded-xl px-4 py-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium text-slate-400">
+              Emergency Status
+            </p>
+            <Activity
+              className={cn(
+                'h-3.5 w-3.5',
+                running || comparing
+                  ? 'animate-pulse text-amber-300'
+                  : result
+                    ? isPlaying
+                      ? 'text-cyan-300'
+                      : 'text-emerald-300'
+                    : 'text-slate-500',
+              )}
+            />
+          </div>
+          <p className="mt-0.5 truncate text-lg font-bold tracking-tight text-white">
+            {running
+              ? 'Running…'
+              : comparing
+                ? 'Comparing…'
+                : result
+                  ? isPlaying
+                    ? 'Replaying'
+                    : 'Complete'
+                  : 'Waiting'}
+          </p>
+          <p className="truncate text-[11px] text-slate-500">
+            {result
+              ? getScenarioLabel(result.crisis)
+              : 'Ready to simulate'}
+          </p>
+        </div>
+      </section>
+
+      {/* HERO ROW: Central 2.5D Miniature City + Right-Side Crisis Control Panel */}
+      <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
+        {/* Central Miniature City */}
+        <div className="glass-panel rounded-2xl p-3 xl:col-span-9">
           {mapLoading && !cityMap ? (
             <LoadingState
-              label="Building smart city…"
-              sublabel="Loading roads, hospitals, and neighborhoods"
+              label="Loading smart city…"
+              sublabel="Preparing roads, hospitals, and buildings"
             />
           ) : cityMap ? (
             <SimMapPreview
@@ -524,67 +570,93 @@ export function CrisisSimulatorView({
               scenario={scenario}
               result={result}
               ambulanceTrigger={ambulanceTrigger}
-              simpleMode
+              simpleMode={uiMode === 'simple'}
             />
           ) : (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 py-16 text-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 py-14 text-center">
               <MapPin className="h-7 w-7 text-slate-500" />
-              <p className="mt-2 text-sm text-slate-300">City unavailable</p>
+              <p className="mt-2 text-sm text-slate-300">City map unavailable</p>
             </div>
           )}
-        </section>
+        </div>
 
-        {/* ONE CLEAN HORIZONTAL CONTROL BAR */}
-        <section className="flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-slate-800/80 bg-slate-950/70 px-4 py-2.5 backdrop-blur sm:justify-between">
-          {/* Agent Teamwork ON/OFF */}
-          <div className="flex items-center gap-2.5">
-            <span className="text-xs font-semibold text-slate-200">
-              Agent Teamwork
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={teamwork}
-              disabled={busy}
-              onClick={() => setTeamwork((prev) => !prev)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition disabled:opacity-60',
-                teamwork
-                  ? 'border-emerald-400/45 bg-emerald-500/20 text-emerald-300'
-                  : 'border-amber-400/45 bg-amber-500/15 text-amber-300',
-              )}
-            >
-              <span
-                className={cn(
-                  'h-2 w-2 rounded-full',
-                  teamwork ? 'bg-emerald-400' : 'bg-amber-400',
-                )}
-              />
-              {teamwork ? 'ON' : 'OFF'}
-            </button>
-            <span
-              title="When ON, agents coordinate decisions together (such as prioritizing hospital backup power and clearing ambulance roads). When OFF, each agent acts alone."
-              className="hidden cursor-help items-center gap-1 text-[11px] text-slate-400 sm:inline-flex"
-            >
-              <Info className="h-3.5 w-3.5 text-slate-500" />
-              <span className="hidden md:inline">
-                {teamwork ? 'Agents coordinate' : 'Agents act alone'}
+        {/* Right-Side Crisis Control Panel */}
+        <aside className="glass-panel flex flex-col justify-between rounded-2xl p-4 xl:col-span-3">
+          <div className="space-y-3">
+            <h2 className="text-sm font-semibold text-white">
+              Crisis Controls
+            </h2>
+
+            <div className="space-y-1.5">
+              {SCENARIO_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const selected = scenario === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setScenario(opt.value)}
+                    className={cn(
+                      'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition disabled:opacity-60',
+                      selected
+                        ? 'bg-emerald-500/15 text-white ring-1 ring-emerald-400/45'
+                        : 'bg-slate-900/60 text-slate-300 hover:bg-slate-800/70',
+                    )}
+                  >
+                    <Icon className={cn('h-4 w-4 shrink-0', opt.accent)} />
+                    <div className="min-w-0">
+                      <p className="text-[12.5px] font-semibold leading-tight">
+                        {opt.label}
+                      </p>
+                      <p className="text-[10.5px] text-slate-400">{opt.desc}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Agent Teamwork ON/OFF */}
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 px-3 py-2.5">
+              <span className="text-xs font-semibold text-white">
+                Agent Teamwork
               </span>
-            </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={teamwork}
+                disabled={busy}
+                onClick={() => setTeamwork((prev) => !prev)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition disabled:opacity-60',
+                  teamwork
+                    ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+                    : 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/40',
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    teamwork ? 'bg-emerald-400' : 'bg-amber-400',
+                  )}
+                />
+                {teamwork ? 'ON' : 'OFF'}
+              </button>
+            </div>
           </div>
 
-          {/* Primary & Secondary Actions */}
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          {/* Primary Actions — Always visible at laptop resolution */}
+          <div className="mt-3.5 space-y-2">
             <button
               type="button"
               onClick={() => void handleRun()}
               disabled={busy || !cityMap}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-sm font-bold text-slate-950 shadow-[0_0_24px_-6px_rgba(16,185,129,0.85)] transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-[0_0_22px_-6px_rgba(16,185,129,0.85)] transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {running ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Simulating…
+                  Starting…
                 </>
               ) : (
                 <>
@@ -598,7 +670,7 @@ export function CrisisSimulatorView({
               type="button"
               onClick={() => void handleCompare()}
               disabled={busy || !cityMap}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/12 px-4 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500/15 px-4 py-2 text-xs font-semibold text-cyan-200 ring-1 ring-cyan-500/35 transition hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {comparing ? (
                 <>
@@ -613,284 +685,175 @@ export function CrisisSimulatorView({
               )}
             </button>
 
-            {(result || comparison) && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleReset}
-                title="Reset city"
-                aria-label="Reset city"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/70 text-slate-400 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleReset}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset
+            </button>
           </div>
-        </section>
+        </aside>
+      </section>
 
-        {/* COMPACT HORIZONTAL 4-AGENT STRIP (click any agent for details) */}
-        <section
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4"
-          aria-label="City agents"
-        >
-          {AGENT_ORDER.map((id) => {
-            const info = AGENT_INFO[id];
-            const Icon = info.icon;
-            const isHighlighted = activeActorSet.has(id) && (isPlaying || running);
-            const status = getShortAgentStatus(id, result, running);
+      {/* INLINE COMPARISON RESULT (when Compare Results clicked) */}
+      {comparison && (
+        <ModeComparison
+          comparison={comparison}
+          onDismiss={() => setComparison(null)}
+        />
+      )}
 
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setInspectAgentId(id)}
-                className={cn(
-                  'flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition',
-                  isHighlighted
-                    ? info.activeBorder
-                    : 'border-slate-800/80 bg-slate-950/60 hover:border-slate-700 hover:bg-slate-900/80',
-                )}
-              >
-                <span
+      {/* ---------------- SIMPLE MODE: 4 Agent Cards + Timeline ---------------- */}
+      {uiMode === 'simple' && (
+        <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:col-span-7">
+            {AGENT_ORDER.map((id) => {
+              const info = SIMPLE_AGENT_INFO[id];
+              const Icon = info.icon;
+              const report = result?.agents.find((a) => a.id === id);
+              const isHighlighted = activeActorSet.has(id) && (isPlaying || running);
+
+              return (
+                <article
+                  key={id}
                   className={cn(
-                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
-                    info.iconBg,
+                    'glass-panel rounded-xl p-3.5 transition-all',
+                    isHighlighted && info.highlightRing,
                   )}
                 >
-                  <Icon className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-white">
-                    {info.name}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className={cn(
+                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+                          info.iconBg,
+                        )}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <h3 className="text-[13px] font-semibold text-white">
+                        {info.name}
+                      </h3>
+                    </div>
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                        running
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : report
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400',
+                      )}
+                    >
+                      {running ? 'Working' : report ? report.status : 'Ready'}
+                    </span>
+                  </div>
+                  <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
+                    {running
+                      ? 'Evaluating the crisis…'
+                      : report
+                        ? report.message
+                        : info.idleText}
                   </p>
-                  <p className={cn('truncate text-[11px]', isHighlighted ? info.accentColor : 'text-slate-400')}>
-                    {status}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
+                </article>
+              );
+            })}
+          </div>
+
+          <div className="xl:col-span-5">
+            <SimpleTimeline events={parsedEvents} summary={result?.summary} />
+          </div>
         </section>
+      )}
 
-        {/* SIMPLE RESULT STRIP (Hidden before simulation runs) */}
-        {result && (
-          <section className="flex flex-col gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/8 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 text-xs">
-              <span
-                className={cn(
-                  'rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider',
-                  isPlaying
-                    ? 'border-cyan-400/40 bg-cyan-500/20 text-cyan-200 animate-pulse'
-                    : 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200',
-                )}
-              >
-                {isPlaying ? 'Replaying' : 'Complete'}
-              </span>
+      {/* ---------------- ADVANCED MODE: All Technical Features Preserved ---------------- */}
+      {uiMode === 'advanced' && (
+        <div className="space-y-4">
+          <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <div className="xl:col-span-6">
+              <AgentNegotiationFlow
+                result={result}
+                activeEvent={activeEvent}
+                selectedActor={selectedActor}
+                onSelectActor={setSelectedActor}
+              />
+            </div>
+            <div className="xl:col-span-6">
+              <AgentCommFeed
+                result={result}
+                events={parsedEvents}
+                activeIndex={activeStepIndex}
+                isPlaying={isPlaying}
+                onTogglePlay={handleTogglePlay}
+                onReplay={handleReplay}
+                onSelectStep={handleSelectStep}
+                selectedActor={selectedActor}
+                onSelectActor={setSelectedActor}
+              />
+            </div>
+          </section>
 
-              <span className="inline-flex items-center gap-1.5 text-slate-200">
-                <Clock className="h-3.5 w-3.5 text-emerald-300" />
-                <strong className="text-white">{result.arrival_minutes} min</strong>
-              </span>
-
-              <span className="inline-flex items-center gap-1.5 text-slate-200">
-                <Hospital className="h-3.5 w-3.5 text-sky-300" />
-                <strong className="text-white">{result.destination.hospital}</strong>
-              </span>
-
-              <span className="inline-flex items-center gap-1.5 text-slate-200">
-                <Zap className="h-3.5 w-3.5 text-amber-300" />
-                <span className="text-slate-300">Backup:</span>{' '}
-                <strong className="text-white">
-                  {result.backup_target === 'none' ? 'Not needed' : result.backup_target}
-                </strong>
-              </span>
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                Coordinator &amp; Detailed Agent Decisions
+              </h2>
+              {result && (
+                <span className="font-mono text-[11px] text-slate-400">
+                  route: {result.route.nodes.join(' → ')} · backup_target: {result.backup_target}
+                </span>
+              )}
             </div>
 
-            <p className="text-xs text-emerald-100/90 sm:max-w-md sm:text-right">
-              {result.summary}
-            </p>
+            <AgentCard
+              id="coordinator"
+              statusLabel={coordinatorSummary.modeLabel}
+              statusTone={
+                coordinatorSummary.modeLabel === 'COORDINATED'
+                  ? 'coordinator'
+                  : coordinatorSummary.modeLabel === 'BYPASSED'
+                    ? 'bypassed'
+                    : 'neutral'
+              }
+              message={coordinatorSummary.message}
+              proposal={coordinatorSummary.detail}
+              proposalHeading="Outcome Derived From Simulation"
+              highlighted={activeActorSet.has('coordinator')}
+              onClick={() =>
+                setSelectedActor((prev) =>
+                  prev === 'coordinator' ? 'all' : 'coordinator',
+                )
+              }
+            />
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+              {AGENT_ORDER.map((id) => {
+                const card = resolveAdvancedCard(id);
+                return (
+                  <AgentCard
+                    key={id}
+                    id={id}
+                    statusLabel={card.statusLabel}
+                    statusTone={card.statusTone}
+                    message={card.message}
+                    proposal={card.proposal}
+                    highlighted={activeActorSet.has(id)}
+                    onClick={() =>
+                      setSelectedActor((prev) => (prev === id ? 'all' : id))
+                    }
+                  />
+                );
+              })}
+            </div>
           </section>
-        )}
 
-        {/* Modals */}
-        <AgentDetailModal
-          agentId={inspectAgentId}
-          report={inspectedReport}
-          whatItDoes={inspectAgentId ? AGENT_INFO[inspectAgentId].whatItDoes : ''}
-          idleDescription={
-            inspectAgentId
-              ? `${AGENT_INFO[inspectAgentId].name} is ready. Start a simulation to see its decision.`
-              : ''
-          }
-          onClose={() => setInspectAgentId(null)}
-        />
-        <ComparisonModal
-          comparison={compareModalOpen ? comparison : null}
-          onClose={() => setCompareModalOpen(false)}
-        />
-      </motion.div>
-    );
-  }
-
-  /* ------------------------------------------------------------------------ */
-  /*  B. ADVANCED DETAILS VIEW (All Technical Panels Preserved Here)          */
-  /* ------------------------------------------------------------------------ */
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22 }}
-      className="mx-auto w-full max-w-[1440px] space-y-5"
-    >
-      {/* Top Info Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/20 bg-cyan-500/8 px-4 py-2.5 text-xs text-cyan-100">
-        <span>
-          <strong>Advanced Details:</strong> Full negotiation network,
-          communication feed, replay, agent decisions, run history, and map metadata.
-        </span>
-        <span className="font-mono text-[10px] text-cyan-300/85">
-          GET /agents/map · POST /agents/run · 9-junction model
-        </span>
-      </div>
-
-      {!result && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3 text-xs text-slate-300">
-          <span>
-            No simulation run yet. Run a scenario here or in the{' '}
-            <strong>Simulator</strong> tab to populate agent events and decisions.
-          </span>
-          <button
-            type="button"
-            disabled={busy || !cityMap}
-            onClick={() => void handleRun()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
-          >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            Run {getScenarioLabel(scenario)}
-          </button>
+          <SimpleTimeline events={parsedEvents} summary={result?.summary} />
+          <RunHistoryTable entries={history} onClear={() => setHistory([])} />
         </div>
       )}
-
-      {/* Full Technical Map (shows road/junction IDs & full legend) */}
-      {cityMap && (
-        <section className="glass-panel rounded-2xl p-4">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-white">
-              Technical City Map (Road &amp; Junction IDs)
-            </h2>
-            <span className="font-mono text-[10px] text-slate-400">
-              {cityMap.junctions.length} junctions · {cityMap.roads.length} roads · ambulance_base: {cityMap.ambulance_base}
-            </span>
-          </div>
-          <SimMapPreview
-            map={cityMap}
-            scenario={scenario}
-            result={result}
-            ambulanceTrigger={ambulanceTrigger}
-            simpleMode={false}
-          />
-        </section>
-      )}
-
-      {/* Agent Negotiation Network & Communication Feed */}
-      <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        <div className="xl:col-span-6">
-          <AgentNegotiationFlow
-            result={result}
-            activeEvent={activeEvent}
-            selectedActor={selectedActor}
-            onSelectActor={setSelectedActor}
-          />
-        </div>
-        <div className="xl:col-span-6">
-          <AgentCommFeed
-            result={result}
-            events={parsedEvents}
-            activeIndex={activeStepIndex}
-            isPlaying={isPlaying}
-            onTogglePlay={handleTogglePlay}
-            onReplay={handleReplay}
-            onSelectStep={handleSelectStep}
-            selectedActor={selectedActor}
-            onSelectActor={setSelectedActor}
-          />
-        </div>
-      </section>
-
-      {/* Full Simulation Timeline */}
-      <SimpleTimeline events={parsedEvents} summary={result?.summary} />
-
-      {/* Central Coordinator + Detailed Agent Reports */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-white">
-            Coordinator &amp; Detailed Agent Reports
-          </h2>
-          {result && (
-            <span className="font-mono text-[11px] text-slate-400">
-              route: {result.route.nodes.join(' → ')} · backup_target: {result.backup_target}
-            </span>
-          )}
-        </div>
-
-        <AgentCard
-          id="coordinator"
-          statusLabel={coordinatorSummary.modeLabel}
-          statusTone={
-            coordinatorSummary.modeLabel === 'COORDINATED'
-              ? 'coordinator'
-              : coordinatorSummary.modeLabel === 'BYPASSED'
-                ? 'bypassed'
-                : 'neutral'
-          }
-          message={coordinatorSummary.message}
-          proposal={coordinatorSummary.detail}
-          proposalHeading="Outcome Derived From Simulation"
-          highlighted={activeActorSet.has('coordinator')}
-          onClick={() =>
-            setSelectedActor((prev) =>
-              prev === 'coordinator' ? 'all' : 'coordinator',
-            )
-          }
-        />
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {AGENT_ORDER.map((id) => {
-            const card = resolveAdvancedCard(id);
-            return (
-              <AgentCard
-                key={id}
-                id={id}
-                statusLabel={card.statusLabel}
-                statusTone={card.statusTone}
-                message={card.message}
-                proposal={card.proposal}
-                highlighted={activeActorSet.has(id)}
-                onClick={() =>
-                  setSelectedActor((prev) => (prev === id ? 'all' : id))
-                }
-              />
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Session Run History */}
-      <RunHistoryTable entries={history} onClear={() => setHistory([])} />
-
-      {/* Isolated Model Architecture Note (kept exclusively in Advanced Details) */}
-      <section className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-4 text-xs text-slate-400">
-        <p className="font-semibold text-slate-200">Backend Model Notes</p>
-        <p className="mt-1 leading-relaxed">
-          The <strong>Simulator</strong> and <strong>Advanced Details</strong> tabs
-          use the 9-junction city model (<code className="font-mono text-cyan-300">GET /agents/map</code>,{' '}
-          <code className="font-mono text-cyan-300">POST /agents/run</code>). The{' '}
-          <strong>Live Monitor</strong> tab uses the separate 4-junction live grid (
-          <code className="font-mono text-cyan-300">WS /ws</code>). Both models are kept
-          strictly isolated. Simulation events are deterministic Python agent outputs,
-          not live LLM reasoning.
-        </p>
-      </section>
     </motion.div>
   );
 }

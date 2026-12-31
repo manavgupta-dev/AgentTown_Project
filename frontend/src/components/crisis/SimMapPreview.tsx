@@ -30,6 +30,7 @@ import {
   PowerSubstation,
   RoadBarricade,
   StreetLight,
+  TrafficSignal,
   WasteTruckSprite,
   type HoverHandler,
   type TooltipInfo,
@@ -320,7 +321,7 @@ export function SimMapPreview({
           handlePointerUp();
           handleLeave();
         }}
-        className="city-grid-bg relative overflow-hidden rounded-xl border border-slate-800/90 bg-[radial-gradient(ellipse_at_50%_40%,#0f1d32_0%,#060b14_78%)] select-none"
+        className="city-grid-bg relative overflow-hidden rounded-xl border border-slate-800/70 bg-[radial-gradient(ellipse_at_50%_42%,#152c4a_0%,#081222_80%)] select-none"
         style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
       >
         {/* Top-left floating status chip (only crisis indicators in Simple Mode) */}
@@ -403,21 +404,21 @@ export function SimMapPreview({
         >
           <defs>
             <linearGradient id="slabTopGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#112035" />
-              <stop offset="50%" stopColor="#0d1828" />
-              <stop offset="100%" stopColor="#091220" />
+              <stop offset="0%" stopColor="#19304d" />
+              <stop offset="50%" stopColor="#13253d" />
+              <stop offset="100%" stopColor="#0d1b2f" />
             </linearGradient>
             <linearGradient id="slabLeftGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#142338" />
-              <stop offset="100%" stopColor="#070d17" />
+              <stop offset="0%" stopColor="#1d324f" />
+              <stop offset="100%" stopColor="#0a1322" />
             </linearGradient>
             <linearGradient id="slabRightGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#0e192a" />
-              <stop offset="100%" stopColor="#050a12" />
+              <stop offset="0%" stopColor="#15263d" />
+              <stop offset="100%" stopColor="#070e1a" />
             </linearGradient>
             <linearGradient id="parkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#064e3b" />
-              <stop offset="100%" stopColor="#065f46" />
+              <stop offset="0%" stopColor="#047857" />
+              <stop offset="100%" stopColor="#059669" />
             </linearGradient>
             <radialGradient id="islandShadow" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stopColor="#000000" stopOpacity="0.65" />
@@ -602,7 +603,7 @@ export function SimMapPreview({
                       y1={a.y}
                       x2={b.x}
                       y2={b.y}
-                      stroke={isClosed ? '#4c0519' : isRoute ? '#065f46' : '#1e293b'}
+                      stroke={isClosed ? '#5c0c24' : isRoute ? '#047857' : '#2a3d56'}
                       strokeWidth={30}
                       strokeLinecap="round"
                     />
@@ -612,7 +613,7 @@ export function SimMapPreview({
                       y1={a.y}
                       x2={b.x}
                       y2={b.y}
-                      stroke={isClosed ? '#28111b' : '#0f172a'}
+                      stroke={isClosed ? '#301320' : '#122033'}
                       strokeWidth={22}
                       strokeLinecap="round"
                     />
@@ -622,10 +623,10 @@ export function SimMapPreview({
                       y1={a.y + uy * 26}
                       x2={b.x - ux * 26}
                       y2={b.y - uy * 26}
-                      stroke={isClosed ? '#fb7185' : isRoute ? '#34d399' : '#475569'}
-                      strokeWidth={isRoute ? 2.5 : 1.5}
+                      stroke={isClosed ? '#fb7185' : isRoute ? '#6ee7b7' : '#64748b'}
+                      strokeWidth={isRoute ? 2.6 : 1.7}
                       strokeDasharray={isClosed ? '5 7' : '7 7'}
-                      opacity={isRoute ? 0.95 : 0.7}
+                      opacity={isRoute ? 1 : 0.85}
                     />
                     {/* Emergency route glow */}
                     {isRoute && (
@@ -1024,7 +1025,7 @@ export function SimMapPreview({
             <IsoTree x={blockSouthEast.x + 48} y={blockSouthEast.y + 10} scale={0.85} />
             <IsoTree x={blockSouthEast.x - 4} y={blockSouthEast.y + 20} scale={0.8} />
 
-            {/* Smart-City Streetlights at key corners */}
+            {/* Smart-City Streetlights & Traffic Signals at key intersections */}
             <StreetLight x={402} y={162} />
             <StreetLight x={552} y={232} dimmed={northHospitalOutage} />
             <StreetLight x={700} y={292} dimmed={northHospitalOutage} />
@@ -1032,6 +1033,25 @@ export function SimMapPreview({
             <StreetLight x={404} y={306} />
             <StreetLight x={552} y={380} />
             <StreetLight x={256} y={380} />
+
+            {/* Traffic signals reflecting blackout / backup allocation / route */}
+            {(() => {
+              const signalState = (nodeId: string): 'green' | 'amber' | 'off' => {
+                if (isBlackout && result?.backup_target !== 'traffic signals') {
+                  return routeNodes.includes(nodeId) ? 'amber' : 'off';
+                }
+                return routeNodes.includes(nodeId) ? 'green' : 'green';
+              };
+              return (
+                <g pointerEvents="none">
+                  <TrafficSignal x={448} y={286} state={signalState('B2')} />
+                  <TrafficSignal x={596} y={216} state={signalState('A2')} />
+                  <TrafficSignal x={298} y={216} state={signalState('B1')} />
+                  <TrafficSignal x={596} y={362} state={signalState('B3')} />
+                  <TrafficSignal x={298} y={362} state={signalState('C2')} />
+                </g>
+              );
+            })()}
 
             {/* ---------------- HERO CIVIC LANDMARKS ---------------- */}
 

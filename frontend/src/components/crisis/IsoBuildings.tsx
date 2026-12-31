@@ -80,7 +80,7 @@ export function IsoBuilding({
             key={win.key}
             points={win.points}
             fill={lit ? windowColor : '#0f172a'}
-            opacity={lit ? 0.72 : 0.6}
+            opacity={lit ? 0.88 : 0.55}
           />
         );
       })}
@@ -93,7 +93,7 @@ export function IsoBuilding({
             key={win.key}
             points={win.points}
             fill={lit ? windowColor : '#0f172a'}
-            opacity={lit ? 0.52 : 0.65}
+            opacity={lit ? 0.68 : 0.58}
           />
         );
       })}
@@ -321,9 +321,9 @@ export function HospitalBuilding({
 
       {/* Main hospital tower */}
       <polygon points={tower.shadow} fill="rgba(2,6,23,0.55)" />
-      <polygon points={tower.left} fill={isOutage ? '#252936' : '#e2e8f0'} stroke="rgba(148,163,184,0.4)" strokeWidth={0.8} opacity={isOutage ? 0.95 : 0.92} />
-      <polygon points={tower.right} fill={isOutage ? '#1b1e29' : '#94a3b8'} stroke="rgba(148,163,184,0.4)" strokeWidth={0.8} />
-      <polygon points={tower.top} fill={isOutage ? '#33394a' : '#f1f5f9'} stroke="rgba(255,255,255,0.45)" strokeWidth={0.8} />
+      <polygon points={tower.left} fill={isOutage ? '#2a2f3e' : '#f1f5f9'} stroke="rgba(148,163,184,0.45)" strokeWidth={0.9} opacity={isOutage ? 0.95 : 0.96} />
+      <polygon points={tower.right} fill={isOutage ? '#1e222f' : '#cbd5e1'} stroke="rgba(148,163,184,0.45)" strokeWidth={0.9} />
+      <polygon points={tower.top} fill={isOutage ? '#383f52' : '#f8fafc'} stroke="rgba(255,255,255,0.6)" strokeWidth={0.9} />
 
       {/* Hospital windows */}
       {leftWins.map((win, idx) => (
@@ -510,29 +510,64 @@ export function RoadBarricade({ x, y, angleDeg }: { x: number; y: number; angleD
   );
 }
 
+/** Slightly brighter smart-city traffic signal mast placed near intersections */
+export function TrafficSignal({
+  x,
+  y,
+  state,
+}: {
+  x: number;
+  y: number;
+  state: 'green' | 'amber' | 'off';
+}) {
+  const glow =
+    state === 'green' ? '#34d399' : state === 'amber' ? '#fbbf24' : '#fb7185';
+  return (
+    <g transform={`translate(${x}, ${y})`}>
+      <line x1={0} y1={0} x2={0} y2={-16} stroke="#64748b" strokeWidth={1.6} />
+      <rect x={-3.5} y={-23} width={7} height={11} rx={2} fill="#0f172a" stroke="#475569" strokeWidth={0.8} />
+      <circle
+        cx={0}
+        cy={-20}
+        r={1.6}
+        fill={state === 'off' ? '#fb7185' : '#334155'}
+        className={state === 'off' ? 'anim-blackout-flicker' : undefined}
+      />
+      <circle cx={0} cy={-16.5} r={1.6} fill={state === 'amber' ? '#fbbf24' : '#334155'} />
+      <circle
+        cx={0}
+        cy={-13}
+        r={1.8}
+        fill={state === 'green' ? '#34d399' : '#1e293b'}
+        style={state === 'green' ? { filter: `drop-shadow(0 0 5px ${glow})` } : undefined}
+      />
+    </g>
+  );
+}
+
 /** Detailed simulated ambulance rotated along travel direction with flashing lights */
 export function AmbulanceSprite({ x, y, angleDeg }: { x: number; y: number; angleDeg: number }) {
   return (
     <g transform={`translate(${x}, ${y})`}>
       {/* Ground halo */}
-      <ellipse cx={0} cy={2} rx={16} ry={9} fill="rgba(52,211,153,0.28)" className="anim-beacon-pulse" />
+      <ellipse cx={0} cy={2} rx={20} ry={11} fill="rgba(52,211,153,0.34)" className="anim-beacon-pulse" />
       <g transform={`rotate(${angleDeg})`}>
-        {/* Soft headlight cone */}
-        <polygon points="10,-3 26,-9 26,9 10,3" fill="rgba(224,242,254,0.22)" />
+        {/* Headlight cone */}
+        <polygon points="11,-3.5 32,-11 32,11 11,3.5" fill="rgba(224,242,254,0.32)" />
         {/* Shadow */}
-        <rect x={-13} y={-5.5} width={25} height={13} rx={3.5} fill="rgba(2,6,23,0.55)" />
-        {/* Body */}
-        <rect x={-12} y={-7} width={24} height={13} rx={3.5} fill="#f8fafc" stroke="#10b981" strokeWidth={1.3} />
+        <rect x={-14} y={-6} width={28} height={14.5} rx={4} fill="rgba(2,6,23,0.6)" />
+        {/* High-contrast white body */}
+        <rect x={-13} y={-8} width={27} height={15} rx={4} fill="#ffffff" stroke="#10b981" strokeWidth={1.6} />
         {/* Windshield */}
-        <rect x={5} y={-5.2} width={5} height={9.4} rx={1.2} fill="#0ea5e9" opacity={0.85} />
+        <rect x={5.5} y={-5.8} width={5.5} height={10.6} rx={1.3} fill="#0ea5e9" opacity={0.92} />
         {/* Red emergency stripe */}
-        <rect x={-10} y={-1.2} width={13} height={2.4} rx={0.6} fill="#f43f5e" />
-        {/* Tiny medical cross on roof */}
-        <rect x={-5.5} y={-4} width={2} height={8} fill="#f43f5e" />
-        <rect x={-8.5} y={-1} width={8} height={2} fill="#f43f5e" />
+        <rect x={-11} y={-1.4} width={14.5} height={2.8} rx={0.6} fill="#f43f5e" />
+        {/* Medical cross on roof */}
+        <rect x={-6} y={-4.6} width={2.3} height={9.2} fill="#f43f5e" />
+        <rect x={-9.5} y={-1.15} width={9.2} height={2.3} fill="#f43f5e" />
         {/* Flashing emergency lightbar */}
-        <circle cx={2.5} cy={-3.5} r={2.3} fill="#fb7185" className="anim-siren-red" />
-        <circle cx={2.5} cy={2.8} r={2.3} fill="#38bdf8" className="anim-siren-blue" />
+        <circle cx={2.8} cy={-4} r={2.8} fill="#fb7185" className="anim-siren-red" />
+        <circle cx={2.8} cy={3.4} r={2.8} fill="#38bdf8" className="anim-siren-blue" />
       </g>
     </g>
   );

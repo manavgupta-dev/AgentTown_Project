@@ -13,12 +13,12 @@ interface HeaderProps {
 
 const VIEW_META: Record<ViewId, { title: string; subtitle: string; badge?: string }> = {
   'crisis-simulator': {
-    title: 'AgentTown - AI Smart City',
-    subtitle: 'Watch AI agents work together to manage a city during emergencies.',
+    title: 'AgentTown — AI Smart City',
+    subtitle: 'AI agents coordinating traffic, power, waste & emergency response.',
   },
   'live-monitor': {
     title: 'Live City Monitor',
-    subtitle: 'Real-time road traffic and electricity levels from the city grid.',
+    subtitle: 'Real-time traffic density and electricity levels from the 4-junction grid.',
     badge: '4-Junction Grid',
   },
 };
@@ -34,7 +34,7 @@ export function Header({
   const meta = VIEW_META[activeView];
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-800/80 bg-[#070b12]/80 px-4 py-2.5 backdrop-blur-xl sm:px-6">
+    <header className="sticky top-0 z-30 flex h-[56px] items-center justify-between gap-4 border-b border-slate-800/70 bg-[#070d18]/85 px-4 backdrop-blur-xl sm:px-5">
       <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
