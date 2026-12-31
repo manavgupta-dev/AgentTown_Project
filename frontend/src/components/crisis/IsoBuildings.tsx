@@ -573,6 +573,113 @@ export function AmbulanceSprite({ x, y, angleDeg }: { x: number; y: number; angl
   );
 }
 
+/** Medical emergency / patient location marker anchored on a junction */
+export function PatientEmergencyMarker({
+  x,
+  y,
+  pickedUp,
+  label = 'Patient Location',
+  tooltip,
+  onHover,
+  onLeave,
+}: {
+  x: number;
+  y: number;
+  pickedUp: boolean;
+  label?: string;
+  tooltip: TooltipInfo;
+  onHover: HoverHandler;
+  onLeave: () => void;
+}) {
+  const accent = pickedUp ? '#34d399' : '#fb7185';
+  const fill = pickedUp ? 'rgba(6,78,59,0.92)' : 'rgba(136,19,55,0.92)';
+
+  return (
+    <g
+      transform={`translate(${x}, ${y})`}
+      className="cursor-pointer"
+      onMouseMove={(e) => onHover(tooltip, e)}
+      onMouseLeave={onLeave}
+    >
+      {/* Pulsing ring */}
+      {!pickedUp && (
+        <ellipse
+          cx={0}
+          cy={0}
+          rx={22}
+          ry={12}
+          fill="none"
+          stroke="#fb7185"
+          strokeWidth={2}
+          className="anim-beacon-pulse"
+        />
+      )}
+      <ellipse
+        cx={0}
+        cy={0}
+        rx={15}
+        ry={8.5}
+        fill={pickedUp ? 'rgba(16,185,129,0.2)' : 'rgba(244,63,94,0.28)'}
+        stroke={accent}
+        strokeWidth={1.6}
+      />
+      {/* Pin stem & head */}
+      <line x1={0} y1={0} x2={0} y2={-18} stroke={accent} strokeWidth={2} />
+      <circle
+        cx={0}
+        cy={-22}
+        r={9}
+        fill={fill}
+        stroke={accent}
+        strokeWidth={1.6}
+        style={{ filter: `drop-shadow(0 0 8px ${accent})` }}
+      />
+      {pickedUp ? (
+        <path
+          d="M -4,-22 L -1,-19 L 4.5,-25"
+          fill="none"
+          stroke="#a7f3d0"
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <text
+          y={-18.5}
+          textAnchor="middle"
+          fill="#ffffff"
+          fontSize="11"
+          fontWeight="800"
+        >
+          !
+        </text>
+      )}
+      {/* Floating label pill */}
+      <g transform="translate(0, -40)">
+        <rect
+          x={-48}
+          y={-9}
+          width={96}
+          height={16}
+          rx={8}
+          fill="rgba(7,11,18,0.92)"
+          stroke={accent}
+          strokeWidth={1}
+        />
+        <text
+          y={2}
+          textAnchor="middle"
+          fill={pickedUp ? '#6ee7b7' : '#fecdd3'}
+          fontSize="8.3"
+          fontWeight="700"
+        >
+          {pickedUp ? 'Patient Picked Up' : label}
+        </text>
+      </g>
+    </g>
+  );
+}
+
 /** Waste collection truck indicator driven strictly by WasteAgent backend report */
 export function WasteTruckSprite({
   x,

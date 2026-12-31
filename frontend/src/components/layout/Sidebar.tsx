@@ -196,10 +196,10 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop ~200px sidebar */}
+      {/* Desktop sticky ~200px sidebar */}
       <aside
         className={cn(
-          'hidden shrink-0 border-r border-slate-800/70 transition-[width] duration-200 lg:block',
+          'sticky top-0 hidden h-screen shrink-0 border-r border-slate-800/70 transition-[width] duration-200 lg:block',
           collapsed ? 'w-[60px]' : 'w-[200px]',
         )}
       >

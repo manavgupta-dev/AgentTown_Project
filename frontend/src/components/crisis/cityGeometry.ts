@@ -78,19 +78,11 @@ export function isoBoxFaces(
   height: number,
 ): { top: string; left: string; right: string; shadow: string } {
   const p = (x: number, y: number) => `${x.toFixed(1)},${y.toFixed(1)}`;
-  // Base diamond corners: top(N), right(E), bottom(S), left(W)
-  const bN = { x: cx + (halfD - halfW) * 0, y: cy - (halfW + halfD) * 0.5 };
-  const bE = { x: cx + halfW, y: cy - (halfW - halfD) * 0.25 };
-  const bS = { x: cx, y: cy + (halfW + halfD) * 0.5 };
-  const bW = { x: cx - halfD, y: cy + (halfW - halfD) * 0.25 };
-
-  // Clean symmetric diamond when halfW === halfD (or general 2:1 iso footprint)
+  // Symmetric 2:1 isometric diamond footprint
   const n = { x: cx + (halfW - halfD), y: cy - (halfW + halfD) * 0.5 };
   const e = { x: cx + (halfW + halfD), y: cy + (halfW - halfD) * 0.5 };
   const s = { x: cx - (halfW - halfD), y: cy + (halfW + halfD) * 0.5 };
   const w = { x: cx - (halfW + halfD), y: cy - (halfW - halfD) * 0.5 };
-
-  void bN; void bE; void bS; void bW;
 
   const tN = { x: n.x, y: n.y - height };
   const tE = { x: e.x, y: e.y - height };

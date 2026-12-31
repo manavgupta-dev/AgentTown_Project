@@ -7,6 +7,7 @@ class CityContext:
     crisis_name: str
     blackout: bool
     closed_roads: frozenset[str]
+    emergency_junction: str = "B2"
 
 
 @dataclass

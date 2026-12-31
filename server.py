@@ -20,6 +20,7 @@ app = FastAPI()
 class AgentRunRequest(BaseModel):
     crisis: Literal["normal", "blackout", "closure", "both"] = "normal"
     coordinated: bool = True
+    emergency_location: Literal["north", "central", "south"] = "central"
 
 
 @app.get("/")
@@ -35,7 +36,11 @@ def get_agent_map():
 @app.post("/agents/run")
 def run_agents(request: AgentRunRequest):
     try:
-        return run_agent_simulation(request.crisis, request.coordinated)
+        return run_agent_simulation(
+            request.crisis,
+            request.coordinated,
+            request.emergency_location,
+        )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 

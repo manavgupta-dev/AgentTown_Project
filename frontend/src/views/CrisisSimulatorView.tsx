@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Activity,
   Ambulance,
   CheckCircle2,
   Clock,
@@ -29,11 +28,15 @@ import {
   RunHistoryTable,
   type RunHistoryEntry,
 } from '../components/crisis/RunHistoryTable';
-import { SimMapPreview } from '../components/crisis/SimMapPreview';
+import {
+  SimMapPreview,
+  type MissionPhase,
+} from '../components/crisis/SimMapPreview';
 import { SimpleTimeline } from '../components/crisis/SimpleTimeline';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { LoadingState } from '../components/ui/LoadingState';
 import { cn } from '../utils/cn';
+import { formatBackupTarget } from '../utils/formatters';
 import {
   getCoordinatorSummary,
   parseSimulationEvents,
@@ -45,6 +48,7 @@ import type {
   AgentRunResponse,
   ConnectionState,
   CrisisScenario,
+  EmergencyDistrict,
 } from '../types/city';
 
 interface CrisisSimulatorViewProps {
@@ -91,6 +95,16 @@ const SCENARIO_OPTIONS: Array<{
   },
 ];
 
+const EMERGENCY_LOCATION_OPTIONS: Array<{
+  value: EmergencyDistrict;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'north', label: 'North District', shortLabel: 'North' },
+  { value: 'central', label: 'Central District', shortLabel: 'Central' },
+  { value: 'south', label: 'South District', shortLabel: 'South' },
+];
+
 const SIMPLE_AGENT_INFO: Record<
   AgentId,
   {
@@ -132,20 +146,25 @@ const SIMPLE_AGENT_INFO: Record<
 };
 
 const AGENT_ORDER: AgentId[] = ['emergency', 'traffic', 'electricity', 'waste'];
-const REPLAY_INTERVAL_MS = 1450;
+const REPLAY_INTERVAL_MS = 1100;
 const MAX_HISTORY_ITEMS = 40;
 
 function getScenarioLabel(value: CrisisScenario): string {
   return SCENARIO_OPTIONS.find((s) => s.value === value)?.label ?? value;
 }
 
+function getLocationLabel(value: EmergencyDistrict): string {
+  return EMERGENCY_LOCATION_OPTIONS.find((l) => l.value === value)?.label ?? value;
+}
+
 function makeHistoryEntry(
   response: AgentRunResponse,
   idSuffix: string,
 ): RunHistoryEntry {
+  const loc = response.emergency?.label ? ` · ${response.emergency.label}` : '';
   return {
     id: `${Date.now()}-${idSuffix}-${Math.random().toString(36).slice(2, 6)}`,
-    scenarioLabel: getScenarioLabel(response.crisis),
+    scenarioLabel: `${getScenarioLabel(response.crisis)}${loc}`,
     coordinated: response.coordinated,
     arrivalMinutes: response.arrival_minutes,
     hospital: response.destination.hospital,
@@ -164,13 +183,19 @@ export function CrisisSimulatorView({
 
   const [uiMode, setUiMode] = useState<UiMode>('simple');
   const [scenario, setScenario] = useState<CrisisScenario>('normal');
+  const [emergencyDistrict, setEmergencyDistrict] = useState<EmergencyDistrict>('central');
   const [teamwork, setTeamwork] = useState(true);
 
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [result, setResult] = useState<AgentRunResponse | null>(null);
 
-  // Compare Results state
+  // SINGLE ambulance mission ID: incremented ONLY on Start Simulation or explicit Replay
+  const [missionId, setMissionId] = useState(0);
+  const [missionPhase, setMissionPhase] = useState<MissionPhase>('idle');
+  const requestSeqRef = useRef(0);
+
+  // Compare Results state (never modifies missionId or displayed city animation!)
   const [comparing, setComparing] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
   const [comparison, setComparison] = useState<ComparisonPair | null>(null);
@@ -178,11 +203,10 @@ export function CrisisSimulatorView({
   // Session run history (Advanced Mode)
   const [history, setHistory] = useState<RunHistoryEntry[]>([]);
 
-  // Synchronized simulation replay & filtering
+  // Event timeline playback (NEVER triggers ambulance restart!)
   const [activeStepIndex, setActiveStepIndex] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPlayingEvents, setIsPlayingEvents] = useState(false);
   const [selectedActor, setSelectedActor] = useState<CityActorId | 'all'>('all');
-  const [ambulanceTrigger, setAmbulanceTrigger] = useState(0);
 
   const parsedEvents = useMemo(() => parseSimulationEvents(result), [result]);
   const activeEvent =
@@ -217,23 +241,20 @@ export function CrisisSimulatorView({
     void fetchMap();
   }, [fetchMap, refreshToken]);
 
+  // Event feed replay timer — decoupled from ambulance animation so it NEVER triggers a 2nd journey!
   useEffect(() => {
-    if (!isPlaying || parsedEvents.length === 0) return;
+    if (!isPlayingEvents || parsedEvents.length === 0) return;
     if (activeStepIndex >= parsedEvents.length - 1) {
-      setIsPlaying(false);
+      setIsPlayingEvents(false);
       return;
     }
 
     const timer = window.setTimeout(() => {
-      const nextIdx = activeStepIndex + 1;
-      setActiveStepIndex(nextIdx);
-      if (parsedEvents[nextIdx]?.triggersAmbulance) {
-        setAmbulanceTrigger((n) => n + 1);
-      }
+      setActiveStepIndex((prev) => Math.min(prev + 1, parsedEvents.length - 1));
     }, REPLAY_INTERVAL_MS);
 
     return () => window.clearTimeout(timer);
-  }, [isPlaying, activeStepIndex, parsedEvents]);
+  }, [isPlayingEvents, activeStepIndex, parsedEvents]);
 
   const appendHistory = (entries: RunHistoryEntry[]) => {
     setHistory((prev) => [...entries, ...prev].slice(0, MAX_HISTORY_ITEMS));
@@ -241,21 +262,29 @@ export function CrisisSimulatorView({
 
   const handleRun = async () => {
     if (running || comparing) return;
+    const mySeq = ++requestSeqRef.current;
     setRunning(true);
     setRunError(null);
-    setIsPlaying(false);
+    setIsPlayingEvents(false);
     try {
       const response = await agentApi.runSimulation({
         crisis: scenario,
         coordinated: teamwork,
+        emergency_location: emergencyDistrict,
       });
+      // Ignore stale response if Reset or a newer mission occurred
+      if (mySeq !== requestSeqRef.current) return;
+
       setResult(response);
       appendHistory([makeHistoryEntry(response, 'single')]);
       setActiveStepIndex(0);
       setSelectedActor('all');
-      setIsPlaying(response.events.length > 1);
+      setIsPlayingEvents(response.events.length > 1);
+      // Increment missionId EXACTLY ONCE per Start Simulation click
+      setMissionId((n) => n + 1);
       onConnectionChange('connected');
     } catch (err) {
+      if (mySeq !== requestSeqRef.current) return;
       const msg =
         err instanceof ApiError
           ? err.detail
@@ -263,25 +292,36 @@ export function CrisisSimulatorView({
       setRunError(msg);
       onConnectionChange('error');
     } finally {
-      setRunning(false);
+      if (mySeq === requestSeqRef.current) {
+        setRunning(false);
+      }
     }
   };
 
   const handleCompare = async () => {
     if (comparing || running) return;
     const targetScenario = scenario;
-    const label = getScenarioLabel(targetScenario);
+    const targetLocation = emergencyDistrict;
 
     setComparing(true);
     setCompareError(null);
     try {
       const [independent, coord] = await Promise.all([
-        agentApi.runSimulation({ crisis: targetScenario, coordinated: false }),
-        agentApi.runSimulation({ crisis: targetScenario, coordinated: true }),
+        agentApi.runSimulation({
+          crisis: targetScenario,
+          coordinated: false,
+          emergency_location: targetLocation,
+        }),
+        agentApi.runSimulation({
+          crisis: targetScenario,
+          coordinated: true,
+          emergency_location: targetLocation,
+        }),
       ]);
       setComparison({
         scenario: targetScenario,
-        scenarioLabel: label,
+        scenarioLabel: getScenarioLabel(targetScenario),
+        emergencyLabel: getLocationLabel(targetLocation),
         independent,
         coordinated: coord,
       });
@@ -303,40 +343,61 @@ export function CrisisSimulatorView({
   };
 
   const handleReset = () => {
+    requestSeqRef.current += 1;
     setScenario('normal');
+    setEmergencyDistrict('central');
     setTeamwork(true);
     setResult(null);
     setComparison(null);
     setRunError(null);
     setCompareError(null);
+    setRunning(false);
+    setMissionId(0);
+    setMissionPhase('idle');
     setActiveStepIndex(0);
-    setIsPlaying(false);
+    setIsPlayingEvents(false);
     setSelectedActor('all');
   };
 
+  // Explicit replay: restarts animation & event feed without making any backend request
   const handleReplay = () => {
-    if (parsedEvents.length === 0) return;
+    if (!result || !result.mission) return;
     setActiveStepIndex(0);
-    setIsPlaying(parsedEvents.length > 1);
-    if (parsedEvents[0]?.triggersAmbulance) {
-      setAmbulanceTrigger((n) => n + 1);
-    }
+    setIsPlayingEvents(parsedEvents.length > 1);
+    setMissionId((n) => n + 1);
   };
 
   const handleTogglePlay = () => {
     if (parsedEvents.length === 0) return;
-    if (!isPlaying && activeStepIndex >= parsedEvents.length - 1) {
-      handleReplay();
+    if (!isPlayingEvents && activeStepIndex >= parsedEvents.length - 1) {
+      setActiveStepIndex(0);
+      setIsPlayingEvents(true);
       return;
     }
-    setIsPlaying((prev) => !prev);
+    setIsPlayingEvents((prev) => !prev);
   };
 
   const handleSelectStep = (idx: number) => {
-    setIsPlaying(false);
+    setIsPlayingEvents(false);
     setActiveStepIndex(idx);
-    if (parsedEvents[idx]?.triggersAmbulance) {
-      setAmbulanceTrigger((n) => n + 1);
+  };
+
+  // Cancel active mission animation when user changes scenario or location for a fresh preview
+  const handleScenarioChange = (next: CrisisScenario) => {
+    setScenario(next);
+    if (missionPhase !== 'idle' && missionPhase !== 'arrived') {
+      setMissionId(0);
+      setResult(null);
+      setIsPlayingEvents(false);
+    }
+  };
+
+  const handleLocationChange = (next: EmergencyDistrict) => {
+    setEmergencyDistrict(next);
+    if (result && result.emergency?.district !== next) {
+      setMissionId(0);
+      setResult(null);
+      setIsPlayingEvents(false);
     }
   };
 
@@ -382,6 +443,14 @@ export function CrisisSimulatorView({
 
   const busy = running || comparing;
 
+  const breakdownLine =
+    result &&
+    result.response_minutes !== undefined &&
+    result.pickup_minutes !== undefined &&
+    result.transport_minutes !== undefined
+      ? `${result.response_minutes}m response + ${result.pickup_minutes}m pickup + ${result.transport_minutes}m transport`
+      : 'Waiting for run';
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -389,12 +458,12 @@ export function CrisisSimulatorView({
       transition={{ duration: 0.2 }}
       className="space-y-3"
     >
-      {/* Mode Bar — clean Simple / Advanced switch */}
+      {/* Mode Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-slate-400">
           {uiMode === 'simple'
-            ? 'Choose a crisis on the right and start the simulation.'
-            : 'Technical view: road/junction IDs, negotiation network, feed replay, and run history.'}
+            ? 'Pick an emergency location and crisis on the right, then start the mission.'
+            : 'Technical view: road/junction IDs, negotiation network, event replay, and run history.'}
         </p>
         <div
           className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-[#0a1220] p-0.5"
@@ -455,24 +524,37 @@ export function CrisisSimulatorView({
         />
       )}
 
-      {/* 4 TOP RESULT CARDS (Always visible with waiting states before simulation) */}
+      {/* 4 TOP RESULT CARDS */}
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <div className="glass-panel rounded-xl px-4 py-2.5">
           <div className="flex items-center justify-between">
             <p className="text-[11px] font-medium text-slate-400">
-              Ambulance Arrival
+              Patient Response Time
+            </p>
+            <Ambulance className="h-3.5 w-3.5 text-cyan-300" />
+          </div>
+          <p className="mt-0.5 text-lg font-bold tracking-tight text-white">
+            {result?.response_minutes !== undefined ? `${result.response_minutes} min` : '—'}
+          </p>
+          <p className="truncate text-[11px] text-slate-500">
+            {result
+              ? `Station → ${result.emergency?.label ?? 'Patient'}`
+              : 'Waiting for run'}
+          </p>
+        </div>
+
+        <div className="glass-panel rounded-xl px-4 py-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium text-slate-400">
+              Total Mission Time
             </p>
             <Clock className="h-3.5 w-3.5 text-emerald-300" />
           </div>
           <p className="mt-0.5 text-lg font-bold tracking-tight text-white">
             {result ? `${result.arrival_minutes} min` : '—'}
           </p>
-          <p className="text-[11px] text-slate-500">
-            {result
-              ? result.coordinated
-                ? 'With teamwork'
-                : 'Without teamwork'
-              : 'Waiting for run'}
+          <p className="truncate text-[11px] text-slate-500" title="Patient response + pickup + transport (simulated minutes)">
+            {breakdownLine}
           </p>
         </div>
 
@@ -490,7 +572,7 @@ export function CrisisSimulatorView({
             {result
               ? uiMode === 'advanced'
                 ? `Junction ${result.destination.junction}`
-                : 'Assigned hospital'
+                : 'Powered & reachable'
               : 'Waiting for run'}
           </p>
         </div>
@@ -503,54 +585,16 @@ export function CrisisSimulatorView({
             <Zap className="h-3.5 w-3.5 text-amber-300" />
           </div>
           <p className="mt-0.5 truncate text-lg font-bold tracking-tight text-white">
-            {result
-              ? result.backup_target === 'none'
-                ? 'Not needed'
-                : result.backup_target
-              : '—'}
+            {result ? formatBackupTarget(result.backup_target) : '—'}
           </p>
           <p className="text-[11px] text-slate-500">
             {result
               ? result.backup_target === 'none'
                 ? 'Grid stable'
-                : 'Generator assigned'
+                : result.coordinated
+                  ? 'Allocated by coordinator'
+                  : 'Allocated independently'
               : 'Waiting for run'}
-          </p>
-        </div>
-
-        <div className="glass-panel rounded-xl px-4 py-2.5">
-          <div className="flex items-center justify-between">
-            <p className="text-[11px] font-medium text-slate-400">
-              Emergency Status
-            </p>
-            <Activity
-              className={cn(
-                'h-3.5 w-3.5',
-                running || comparing
-                  ? 'animate-pulse text-amber-300'
-                  : result
-                    ? isPlaying
-                      ? 'text-cyan-300'
-                      : 'text-emerald-300'
-                    : 'text-slate-500',
-              )}
-            />
-          </div>
-          <p className="mt-0.5 truncate text-lg font-bold tracking-tight text-white">
-            {running
-              ? 'Running…'
-              : comparing
-                ? 'Comparing…'
-                : result
-                  ? isPlaying
-                    ? 'Replaying'
-                    : 'Complete'
-                  : 'Waiting'}
-          </p>
-          <p className="truncate text-[11px] text-slate-500">
-            {result
-              ? getScenarioLabel(result.crisis)
-              : 'Ready to simulate'}
           </p>
         </div>
       </section>
@@ -568,8 +612,11 @@ export function CrisisSimulatorView({
             <SimMapPreview
               map={cityMap}
               scenario={scenario}
+              emergencyDistrict={emergencyDistrict}
               result={result}
-              ambulanceTrigger={ambulanceTrigger}
+              missionId={missionId}
+              onReplayMission={handleReplay}
+              onMissionPhaseChange={setMissionPhase}
               simpleMode={uiMode === 'simple'}
             />
           ) : (
@@ -581,43 +628,73 @@ export function CrisisSimulatorView({
         </div>
 
         {/* Right-Side Crisis Control Panel */}
-        <aside className="glass-panel flex flex-col justify-between rounded-2xl p-4 xl:col-span-3">
+        <aside className="glass-panel flex flex-col justify-between rounded-2xl p-3.5 xl:col-span-3">
           <div className="space-y-3">
-            <h2 className="text-sm font-semibold text-white">
-              Crisis Controls
-            </h2>
+            {/* Compact Emergency Location Selector */}
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Emergency Location
+              </p>
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900/70 p-1">
+                {EMERGENCY_LOCATION_OPTIONS.map((loc) => {
+                  const selected = emergencyDistrict === loc.value;
+                  return (
+                    <button
+                      key={loc.value}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleLocationChange(loc.value)}
+                      className={cn(
+                        'rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60',
+                        selected
+                          ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/45'
+                          : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100',
+                      )}
+                    >
+                      {loc.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-            <div className="space-y-1.5">
-              {SCENARIO_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const selected = scenario === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setScenario(opt.value)}
-                    className={cn(
-                      'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition disabled:opacity-60',
-                      selected
-                        ? 'bg-emerald-500/15 text-white ring-1 ring-emerald-400/45'
-                        : 'bg-slate-900/60 text-slate-300 hover:bg-slate-800/70',
-                    )}
-                  >
-                    <Icon className={cn('h-4 w-4 shrink-0', opt.accent)} />
-                    <div className="min-w-0">
-                      <p className="text-[12.5px] font-semibold leading-tight">
-                        {opt.label}
-                      </p>
-                      <p className="text-[10.5px] text-slate-400">{opt.desc}</p>
-                    </div>
-                  </button>
-                );
-              })}
+            {/* Crisis Conditions */}
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Crisis Conditions
+              </p>
+              <div className="space-y-1.5">
+                {SCENARIO_OPTIONS.map((opt) => {
+                  const Icon = opt.icon;
+                  const selected = scenario === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleScenarioChange(opt.value)}
+                      className={cn(
+                        'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition disabled:opacity-60',
+                        selected
+                          ? 'bg-emerald-500/15 text-white ring-1 ring-emerald-400/45'
+                          : 'bg-slate-900/60 text-slate-300 hover:bg-slate-800/70',
+                      )}
+                    >
+                      <Icon className={cn('h-4 w-4 shrink-0', opt.accent)} />
+                      <div className="min-w-0">
+                        <p className="text-[12px] font-semibold leading-tight">
+                          {opt.label}
+                        </p>
+                        <p className="text-[10px] text-slate-400">{opt.desc}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Agent Teamwork ON/OFF */}
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 px-3 py-2">
               <span className="text-xs font-semibold text-white">
                 Agent Teamwork
               </span>
@@ -645,8 +722,8 @@ export function CrisisSimulatorView({
             </div>
           </div>
 
-          {/* Primary Actions — Always visible at laptop resolution */}
-          <div className="mt-3.5 space-y-2">
+          {/* Primary Actions */}
+          <div className="mt-3 space-y-1.5">
             <button
               type="button"
               onClick={() => void handleRun()}
@@ -656,7 +733,7 @@ export function CrisisSimulatorView({
               {running ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Starting…
+                  Dispatching…
                 </>
               ) : (
                 <>
@@ -698,7 +775,7 @@ export function CrisisSimulatorView({
         </aside>
       </section>
 
-      {/* INLINE COMPARISON RESULT (when Compare Results clicked) */}
+      {/* INLINE COMPARISON RESULT */}
       {comparison && (
         <ModeComparison
           comparison={comparison}
@@ -706,33 +783,33 @@ export function CrisisSimulatorView({
         />
       )}
 
-      {/* ---------------- SIMPLE MODE: 4 Agent Cards + Timeline ---------------- */}
+      {/* ---------------- SIMPLE MODE: Compact 4 Agent Cards + Timeline ---------------- */}
       {uiMode === 'simple' && (
-        <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:col-span-7">
+        <section className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-12">
+          <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 xl:col-span-7">
             {AGENT_ORDER.map((id) => {
               const info = SIMPLE_AGENT_INFO[id];
               const Icon = info.icon;
               const report = result?.agents.find((a) => a.id === id);
-              const isHighlighted = activeActorSet.has(id) && (isPlaying || running);
+              const isHighlighted = activeActorSet.has(id) && (isPlayingEvents || running);
 
               return (
                 <article
                   key={id}
                   className={cn(
-                    'glass-panel rounded-xl p-3.5 transition-all',
+                    'glass-panel self-start rounded-xl px-3.5 py-3 transition-all',
                     isHighlighted && info.highlightRing,
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2">
                       <span
                         className={cn(
-                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+                          'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
                           info.iconBg,
                         )}
                       >
-                        <Icon className="h-4 w-4" />
+                        <Icon className="h-3.5 w-3.5" />
                       </span>
                       <h3 className="text-[13px] font-semibold text-white">
                         {info.name}
@@ -751,9 +828,9 @@ export function CrisisSimulatorView({
                       {running ? 'Working' : report ? report.status : 'Ready'}
                     </span>
                   </div>
-                  <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
+                  <p className="mt-2 text-xs leading-snug text-slate-300">
                     {running
-                      ? 'Evaluating the crisis…'
+                      ? 'Evaluating the emergency…'
                       : report
                         ? report.message
                         : info.idleText}
@@ -764,7 +841,13 @@ export function CrisisSimulatorView({
           </div>
 
           <div className="xl:col-span-5">
-            <SimpleTimeline events={parsedEvents} summary={result?.summary} />
+            <SimpleTimeline
+              events={parsedEvents}
+              summary={result?.summary}
+              result={result}
+              missionPhase={missionPhase}
+              compact
+            />
           </div>
         </section>
       )}
@@ -786,7 +869,7 @@ export function CrisisSimulatorView({
                 result={result}
                 events={parsedEvents}
                 activeIndex={activeStepIndex}
-                isPlaying={isPlaying}
+                isPlaying={isPlayingEvents}
                 onTogglePlay={handleTogglePlay}
                 onReplay={handleReplay}
                 onSelectStep={handleSelectStep}
@@ -803,7 +886,7 @@ export function CrisisSimulatorView({
               </h2>
               {result && (
                 <span className="font-mono text-[11px] text-slate-400">
-                  route: {result.route.nodes.join(' → ')} · backup_target: {result.backup_target}
+                  stage1: {result.mission?.stage1.roads.join(' → ') ?? '—'} · stage2: {result.mission?.stage2.roads.join(' → ') ?? '—'} · pickup: {result.pickup_minutes ?? 0}m · backup: {formatBackupTarget(result.backup_target)}
                 </span>
               )}
             </div>
@@ -829,7 +912,7 @@ export function CrisisSimulatorView({
               }
             />
 
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2 xl:grid-cols-4">
               {AGENT_ORDER.map((id) => {
                 const card = resolveAdvancedCard(id);
                 return (

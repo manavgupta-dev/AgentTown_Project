@@ -14,6 +14,7 @@ import {
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
+import { formatBackupTarget } from '../../utils/formatters';
 import {
   buildIsoLayout,
   MAP_HEIGHT,
@@ -27,6 +28,7 @@ import {
   HospitalBuilding,
   IsoBuilding,
   IsoTree,
+  PatientEmergencyMarker,
   PowerSubstation,
   RoadBarricade,
   StreetLight,
@@ -39,15 +41,44 @@ import type {
   AgentMapResponse,
   AgentRunResponse,
   CrisisScenario,
+  EmergencyDistrict,
 } from '../../types/city';
+
+export type MissionPhase =
+  | 'idle'
+  | 'dispatched'
+  | 'to_patient'
+  | 'pickup'
+  | 'to_hospital'
+  | 'arrived';
+
+const PHASE_LABEL: Record<MissionPhase, string> = {
+  idle: 'Ready',
+  dispatched: 'Ambulance Dispatched',
+  to_patient: 'Travelling to Patient',
+  pickup: 'Patient Picked Up',
+  to_hospital: 'Travelling to Hospital',
+  arrived: 'Patient Arrived',
+};
+
+const DISTRICT_FALLBACK_JUNCTION: Record<EmergencyDistrict, string> = {
+  north: 'A2',
+  central: 'B2',
+  south: 'C2',
+};
 
 interface SimMapPreviewProps {
   map: AgentMapResponse;
   scenario: CrisisScenario;
+  emergencyDistrict: EmergencyDistrict;
   result: AgentRunResponse | null;
-  /** Optional external counter incremented by synchronized crisis replay when routing starts. */
-  ambulanceTrigger?: number;
-  /** Hides road/junction IDs and technical badges for a clean city-first experience. */
+  /** Monotonic counter incremented ONLY on Start Simulation or explicit Replay. */
+  missionId: number;
+  /** Optional explicit replay callback (restarts animation without refetching). */
+  onReplayMission?: () => void;
+  /** Reports live animation phase to parent so badges stay in sync. */
+  onMissionPhaseChange?: (phase: MissionPhase) => void;
+  /** Hides road/junction IDs and technical badges for a clean Simple Mode view. */
   simpleMode?: boolean;
 }
 
@@ -73,7 +104,7 @@ const AMBIENT_CAR_DEFS: AmbientCarDef[] = [
   { roadId: 'R12', speed: 0.062, offset: 0.5, direction: 1, color: '#64748b' },
 ];
 
-const AMBULANCE_DURATION_MS = 5200;
+const MISSION_PLAYBACK_MS = 6400;
 const MIN_ZOOM = 0.8;
 const MAX_ZOOM = 2.2;
 
@@ -97,8 +128,11 @@ function diamondPoints(cx: number, cy: number, hw: number, hh: number): string {
 export function SimMapPreview({
   map,
   scenario,
+  emergencyDistrict,
   result,
-  ambulanceTrigger = 0,
+  missionId,
+  onReplayMission,
+  onMissionPhaseChange,
   simpleMode = false,
 }: SimMapPreviewProps) {
   const layout = useMemo(() => buildIsoLayout(map), [map]);
@@ -119,12 +153,24 @@ export function SimMapPreview({
   // Hover tooltip
   const [tooltip, setTooltip] = useState<{ info: TooltipInfo; x: number; y: number } | null>(null);
 
-  // Animations
+  // Animations (single mission controller!)
   const [ambientClock, setAmbientClock] = useState(0);
-  const [ambulanceProgress, setAmbulanceProgress] = useState(0);
-  const [replayNonce, setReplayNonce] = useState(0);
+  const [missionProgress, setMissionProgress] = useState(0);
+  const [missionPhase, setMissionPhase] = useState<MissionPhase>('idle');
+  const [localReplayNonce, setLocalReplayNonce] = useState(0);
+  const lastPhaseRef = useRef<MissionPhase>('idle');
+  const lastMissionKeyRef = useRef<string>('');
+  const phaseCallbackRef = useRef(onMissionPhaseChange);
+  phaseCallbackRef.current = onMissionPhaseChange;
 
-  // Derive actual crisis state from backend result when present, else preview selected scenario
+  const setPhaseSafe = useCallback((next: MissionPhase) => {
+    if (lastPhaseRef.current === next) return;
+    lastPhaseRef.current = next;
+    setMissionPhase(next);
+    phaseCallbackRef.current?.(next);
+  }, []);
+
+  // Derive active crisis state from backend result when present, else preview selected scenario
   const isBlackout = result
     ? result.crisis === 'blackout' || result.crisis === 'both'
     : scenario === 'blackout' || scenario === 'both';
@@ -141,27 +187,81 @@ export function SimMapPreview({
     [result, scenario],
   );
 
+  // Stage 1 (Station -> Patient) and Stage 2 (Patient -> Hospital)
+  const stage1Nodes = useMemo(
+    () => result?.mission?.stage1.nodes ?? [],
+    [result],
+  );
+  const stage1Roads = useMemo(
+    () => new Set(result?.mission?.stage1.roads ?? []),
+    [result],
+  );
+  const stage2Nodes = useMemo(
+    () => result?.mission?.stage2.nodes ?? [],
+    [result],
+  );
+  const stage2Roads = useMemo(
+    () => new Set(result?.mission?.stage2.roads ?? []),
+    [result],
+  );
+
   const routeRoads = useMemo(
     () => new Set(result?.route.roads ?? []),
     [result],
   );
-  const routeNodes = result?.route.nodes ?? [];
+  const routeNodes = useMemo(
+    () => result?.route.nodes ?? [],
+    [result],
+  );
 
-  const routePoints = useMemo<Point2D[]>(
+  const stage1Points = useMemo<Point2D[]>(
     () =>
-      routeNodes
+      stage1Nodes
         .map((id) => layout.junctionPoints[id])
         .filter((p): p is Point2D => Boolean(p)),
-    [routeNodes, layout],
+    [stage1Nodes, layout],
+  );
+  const stage2Points = useMemo<Point2D[]>(
+    () =>
+      stage2Nodes
+        .map((id) => layout.junctionPoints[id])
+        .filter((p): p is Point2D => Boolean(p)),
+    [stage2Nodes, layout],
   );
 
-  const routePathD = useMemo(
+  const stage1PathD = useMemo(
     () =>
-      routePoints
+      stage1Points
         .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
         .join(' '),
-    [routePoints],
+    [stage1Points],
   );
+  const stage2PathD = useMemo(
+    () =>
+      stage2Points
+        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+        .join(' '),
+    [stage2Points],
+  );
+
+  // Active patient location junction (from result if simulated, else selected preview)
+  const patientJunction = useMemo(() => {
+    if (result?.emergency?.junction) return result.emergency.junction;
+    const found = map.emergency_locations?.find(
+      (loc) => loc.district === emergencyDistrict,
+    );
+    return found?.junction ?? DISTRICT_FALLBACK_JUNCTION[emergencyDistrict];
+  }, [result, map.emergency_locations, emergencyDistrict]);
+
+  const patientLabel = useMemo(() => {
+    if (result?.emergency?.label) return result.emergency.label;
+    const found = map.emergency_locations?.find(
+      (loc) => loc.district === emergencyDistrict,
+    );
+    return found?.label ?? 'Patient Location';
+  }, [result, map.emergency_locations, emergencyDistrict]);
+
+  const patientPt = layout.junctionPoints[patientJunction];
 
   // Derive North Hospital backup power state strictly from backend response
   const northHospitalBackedUp = Boolean(
@@ -191,7 +291,7 @@ export function SimMapPreview({
     return { visible: false, cleared: false, message: wasteReport.message };
   }, [result, wasteReport]);
 
-  // Continuous ambient traffic loop (decorative)
+  // Continuous ambient traffic loop (decorative only)
   useEffect(() => {
     let rafId = 0;
     const start = performance.now();
@@ -203,27 +303,59 @@ export function SimMapPreview({
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Ambulance route animation loop (runs when result changes, local Replay clicked, or external replay triggers)
+  /**
+   * SINGLE two-stage mission animation controller.
+   * Fires ONLY when missionId > 0 changes (Start Simulation or explicit Replay)
+   * or localReplayNonce increments. Never auto-restarts on state updates, mode
+   * switching, comparison runs, or replay ticks.
+   */
   useEffect(() => {
-    if (!result || routePoints.length < 2) {
-      setAmbulanceProgress(0);
+    if (missionId === 0 || !result || (stage1Points.length === 0 && stage2Points.length === 0)) {
+      lastMissionKeyRef.current = '';
+      setMissionProgress(0);
+      setPhaseSafe('idle');
       return;
     }
-    setAmbulanceProgress(0);
+
+    const missionKey = `${missionId}-${localReplayNonce}`;
+    // If this exact mission already completed (e.g. toggling Simple/Advanced), keep ambulance parked!
+    if (lastMissionKeyRef.current === missionKey) {
+      return;
+    }
+    lastMissionKeyRef.current = missionKey;
+
     let rafId = 0;
+    let cancelled = false;
+    setMissionProgress(0);
+    setPhaseSafe('dispatched');
     const start = performance.now();
+
     const step = (now: number) => {
-      const t = Math.min((now - start) / AMBULANCE_DURATION_MS, 1);
-      // Ease in-out for realistic departure/arrival
-      const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
-      setAmbulanceProgress(eased);
-      if (t < 1) {
-        rafId = window.requestAnimationFrame(step);
+      if (cancelled) return;
+      const p = Math.min((now - start) / MISSION_PLAYBACK_MS, 1);
+      setMissionProgress(p);
+
+      if (p < 0.05) {
+        setPhaseSafe('dispatched');
+      } else if (p < 0.44) {
+        setPhaseSafe('to_patient');
+      } else if (p < 0.58) {
+        setPhaseSafe('pickup');
+      } else if (p < 1) {
+        setPhaseSafe('to_hospital');
+      } else {
+        setPhaseSafe('arrived');
+        return; // Stop permanently at destination hospital!
       }
+      rafId = window.requestAnimationFrame(step);
     };
+
     rafId = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [result, routePoints, replayNonce, ambulanceTrigger]);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [missionId, localReplayNonce, result, stage1Points, stage2Points, setPhaseSafe]);
 
   // Hover handlers
   const handleHover: HoverHandler = useCallback((info: TooltipInfo, e: MouseEvent) => {
@@ -292,9 +424,30 @@ export function SimMapPreview({
   const islW = layout.toIso(-pad, layout.rows - 1 + pad);
   const slabDepth = 26;
 
-  // Ambulance sampled position & heading
-  const ambulancePose =
-    routePoints.length >= 2 ? samplePolyline(routePoints, ambulanceProgress) : null;
+  // Ambulance sampled position & heading across the two-stage mission
+  const ambulancePose = useMemo(() => {
+    if (!result || !result.mission || missionId === 0) return null;
+    if (missionProgress < 0.05) {
+      return stage1Points.length >= 2 ? samplePolyline(stage1Points, 0) : null;
+    }
+    if (missionProgress < 0.44) {
+      const localT = (missionProgress - 0.05) / (0.44 - 0.05);
+      const eased = localT < 0.5 ? 2 * localT * localT : 1 - (-2 * localT + 2) ** 2 / 2;
+      return stage1Points.length >= 2 ? samplePolyline(stage1Points, eased) : null;
+    }
+    if (missionProgress < 0.58) {
+      return stage2Points.length >= 1
+        ? { ...stage2Points[0], angleDeg: 0 }
+        : stage1Points.length >= 1
+          ? { ...stage1Points[stage1Points.length - 1], angleDeg: 0 }
+          : null;
+    }
+    const localT = Math.min((missionProgress - 0.58) / (1 - 0.58), 1);
+    const eased = localT < 0.5 ? 2 * localT * localT : 1 - (-2 * localT + 2) ** 2 / 2;
+    return stage2Points.length >= 2 ? samplePolyline(stage2Points, eased) : null;
+  }, [result, missionId, missionProgress, stage1Points, stage2Points]);
+
+  const patientPickedUp = missionPhase === 'pickup' || missionPhase === 'to_hospital' || missionPhase === 'arrived';
 
   // R10 road points for backend waste truck placement
   const r10 = map.roads.find((r) => r.id === 'R10');
@@ -324,26 +477,37 @@ export function SimMapPreview({
         className="city-grid-bg relative overflow-hidden rounded-xl border border-slate-800/70 bg-[radial-gradient(ellipse_at_50%_42%,#152c4a_0%,#081222_80%)] select-none"
         style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
       >
-        {/* Top-left floating status chip (only crisis indicators in Simple Mode) */}
-        {(!simpleMode || isBlackout || activeClosedRoads.size > 0) && (
-          <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2">
-            {!simpleMode && (
-              <span className="rounded-full border border-cyan-500/25 bg-[#070b12]/85 px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wider text-cyan-300 backdrop-blur">
-                2.5D SMART CITY
-              </span>
-            )}
-            {isBlackout && (
-              <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
-                {northHospitalBackedUp ? 'Backup Power Active' : 'Power Cut'}
-              </span>
-            )}
-            {activeClosedRoads.size > 0 && (
-              <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
-                {simpleMode ? 'Road Blocked' : `CLOSED: ${Array.from(activeClosedRoads).join(', ')}`}
-              </span>
-            )}
-          </div>
-        )}
+        {/* Top-left floating mission status & crisis chip */}
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2">
+          {!simpleMode && (
+            <span className="rounded-full border border-cyan-500/25 bg-[#070b12]/85 px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wider text-cyan-300 backdrop-blur">
+              2.5D SMART CITY
+            </span>
+          )}
+          {missionPhase !== 'idle' && (
+            <span
+              className={`rounded-full border px-2.5 py-1 text-[10.5px] font-semibold backdrop-blur ${
+                missionPhase === 'arrived'
+                  ? 'border-emerald-400/45 bg-emerald-950/90 text-emerald-200'
+                  : missionPhase === 'pickup'
+                    ? 'border-amber-400/45 bg-amber-950/90 text-amber-200'
+                    : 'border-cyan-400/45 bg-cyan-950/90 text-cyan-200'
+              }`}
+            >
+              {PHASE_LABEL[missionPhase]}
+            </span>
+          )}
+          {isBlackout && (
+            <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
+              {northHospitalBackedUp ? 'Backup Power Active' : 'Power Cut'}
+            </span>
+          )}
+          {activeClosedRoads.size > 0 && (
+            <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
+              {simpleMode ? 'Road Blocked' : `CLOSED: ${Array.from(activeClosedRoads).join(', ')}`}
+            </span>
+          )}
+        </div>
 
         {/* Top-right floating map controls */}
         <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-xl border border-slate-700/70 bg-[#070b12]/85 p-1 backdrop-blur">
@@ -380,9 +544,15 @@ export function SimMapPreview({
           </button>
           <button
             type="button"
-            disabled={!result || routePoints.length < 2}
-            onClick={() => setReplayNonce((n) => n + 1)}
-            title="Replay ambulance route animation"
+            disabled={!result || !result.mission}
+            onClick={() => {
+              if (onReplayMission) {
+                onReplayMission();
+              } else {
+                setLocalReplayNonce((n) => n + 1);
+              }
+            }}
+            title="Replay completed ambulance mission (no backend request)"
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-[10px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <RotateCw className="h-3 w-3" />
@@ -396,8 +566,8 @@ export function SimMapPreview({
           preserveAspectRatio="xMidYMid meet"
           className={
             simpleMode
-              ? 'block h-auto w-full max-h-[calc(100vh-286px)] min-h-[280px]'
-              : 'block h-auto w-full max-h-[calc(100vh-248px)] min-h-[300px]'
+              ? 'block h-auto w-full max-h-[calc(100vh-248px)] min-h-[290px]'
+              : 'block h-auto w-full max-h-[calc(100vh-240px)] min-h-[300px]'
           }
           role="img"
           aria-label="2.5D isometric AgentTown 9-junction smart city map"
@@ -558,7 +728,18 @@ export function SimMapPreview({
                 if (!a || !b) return null;
 
                 const isClosed = activeClosedRoads.has(road.id);
-                const isRoute = routeRoads.has(road.id);
+                const isStage1 = stage1Roads.has(road.id);
+                const isStage2 = stage2Roads.has(road.id);
+                const isRoute = isStage1 || isStage2 || routeRoads.has(road.id);
+                const routeColor = isStage2 ? '#10b981' : isStage1 ? '#22d3ee' : '#10b981';
+                const routeDashColor = isStage2 ? '#6ee7b7' : isStage1 ? '#67e8f9' : '#6ee7b7';
+                const routeLabel = isStage1 && isStage2
+                  ? 'STAGE 1 & 2'
+                  : isStage1
+                    ? 'TO PATIENT'
+                    : isStage2
+                      ? 'TO HOSPITAL'
+                      : 'EMERGENCY ROUTE';
                 const dx = b.x - a.x;
                 const dy = b.y - a.y;
                 const len = Math.hypot(dx, dy);
@@ -570,16 +751,20 @@ export function SimMapPreview({
 
                 const roadTooltip: TooltipInfo = {
                   title: `Road ${road.id}`,
-                  badge: isClosed ? 'CLOSED' : isRoute ? 'EMERGENCY ROUTE' : 'OPEN',
-                  badgeTone: isClosed ? 'rose' : isRoute ? 'emerald' : 'cyan',
+                  badge: isClosed ? 'CLOSED' : isRoute ? routeLabel : 'OPEN',
+                  badgeTone: isClosed ? 'rose' : isStage1 && !isStage2 ? 'cyan' : isRoute ? 'emerald' : 'slate',
                   lines: [
                     `Connects: ${road.start} ↔ ${road.end}`,
                     `Base travel time: ${road.minutes} min`,
                     ...(isClosed
                       ? ['Blocked by barricade — excluded from routing']
-                      : isRoute
-                        ? ['Active emergency corridor calculated by TrafficAgent']
-                        : ['Open to ambient & emergency traffic']),
+                      : isStage1 && isStage2
+                        ? ['Used on both Stage 1 (to patient) and Stage 2 (to hospital)']
+                        : isStage1
+                          ? ['Stage 1 route: Ambulance Station → Patient']
+                          : isStage2
+                            ? ['Stage 2 route: Patient → Hospital']
+                            : ['Open to ambient & emergency traffic']),
                   ],
                 };
 
@@ -603,7 +788,7 @@ export function SimMapPreview({
                       y1={a.y}
                       x2={b.x}
                       y2={b.y}
-                      stroke={isClosed ? '#5c0c24' : isRoute ? '#047857' : '#2a3d56'}
+                      stroke={isClosed ? '#5c0c24' : isStage2 ? '#047857' : isStage1 ? '#0e7490' : '#2a3d56'}
                       strokeWidth={30}
                       strokeLinecap="round"
                     />
@@ -623,7 +808,7 @@ export function SimMapPreview({
                       y1={a.y + uy * 26}
                       x2={b.x - ux * 26}
                       y2={b.y - uy * 26}
-                      stroke={isClosed ? '#fb7185' : isRoute ? '#6ee7b7' : '#64748b'}
+                      stroke={isClosed ? '#fb7185' : isRoute ? routeDashColor : '#64748b'}
                       strokeWidth={isRoute ? 2.6 : 1.7}
                       strokeDasharray={isClosed ? '5 7' : '7 7'}
                       opacity={isRoute ? 1 : 0.85}
@@ -635,7 +820,7 @@ export function SimMapPreview({
                         y1={a.y}
                         x2={b.x}
                         y2={b.y}
-                        stroke="#10b981"
+                        stroke={routeColor}
                         strokeWidth={14}
                         strokeLinecap="round"
                         opacity={0.32}
@@ -689,18 +874,31 @@ export function SimMapPreview({
               })}
             </g>
 
-            {/* Animated Emergency Route Marching Guide */}
-            {routePathD && (
+            {/* Animated Two-Stage Marching Route Guides (Cyan -> Patient, Emerald -> Hospital) */}
+            {stage1PathD && (
               <path
-                d={routePathD}
+                d={stage1PathD}
                 fill="none"
-                stroke="#a7f3d0"
+                stroke="#67e8f9"
                 strokeWidth={3.2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 strokeDasharray="8 8"
                 className="anim-route-dash"
-                opacity={0.9}
+                opacity={0.92}
+              />
+            )}
+            {stage2PathD && (
+              <path
+                d={stage2PathD}
+                fill="none"
+                stroke="#6ee7b7"
+                strokeWidth={3.2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray="8 8"
+                className="anim-route-dash"
+                opacity={0.95}
               />
             )}
 
@@ -936,7 +1134,7 @@ export function SimMapPreview({
                 lines: [
                   'Decorative power infrastructure (North District)',
                   result
-                    ? `Backend backup_target: ${result.backup_target}`
+                    ? `Backend backup allocation: ${formatBackupTarget(result.backup_target)}`
                     : 'Run simulation to compute ElectricityAgent allocation',
                 ],
               }}
@@ -1151,7 +1349,31 @@ export function SimMapPreview({
               />
             )}
 
-            {/* Simulated Emergency Ambulance (ONLY visible with actual backend route) */}
+            {/* Patient / Medical Emergency Marker */}
+            {patientPt && (
+              <PatientEmergencyMarker
+                x={patientPt.x}
+                y={patientPt.y}
+                pickedUp={patientPickedUp}
+                label={simpleMode ? 'Patient Location' : `Emergency (${patientJunction})`}
+                tooltip={{
+                  title: patientPickedUp ? 'Patient Picked Up' : 'Medical Emergency',
+                  badge: patientPickedUp ? 'ON BOARD' : 'ACTIVE',
+                  badgeTone: patientPickedUp ? 'emerald' : 'rose',
+                  lines: [
+                    `District: ${patientLabel}`,
+                    `Junction: ${patientJunction}`,
+                    patientPickedUp
+                      ? `En route to / arrived at ${result?.destination.hospital ?? 'hospital'}`
+                      : 'Ambulance Stage 1 destination',
+                  ],
+                }}
+                onHover={handleHover}
+                onLeave={handleLeave}
+              />
+            )}
+
+            {/* Simulated Emergency Ambulance (ONLY visible during/after an active mission) */}
             {ambulancePose && (
               <AmbulanceSprite
                 x={ambulancePose.x}
@@ -1193,18 +1415,26 @@ export function SimMapPreview({
         )}
         {/* Ultra-minimal translucent micro-legend inside map in Simple Mode */}
         {simpleMode && (
-          <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden flex-wrap items-center gap-3 rounded-full border border-slate-800/80 bg-[#070b12]/80 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur sm:flex">
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden flex-wrap items-center gap-3 rounded-full border border-slate-800/80 bg-[#070b12]/85 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur sm:flex">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-3 rounded-sm bg-cyan-400" />
+              To patient
+            </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-3 rounded-sm bg-emerald-400" />
-              Emergency route
+              To hospital
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-white ring-1 ring-rose-400" />
-              Ambulance
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-1 ring-rose-300" />
+              Patient location
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-sm bg-rose-500" />
-              Crisis
+              <span className="h-2 w-3.5 rounded-xs border border-rose-300 bg-rose-900" />
+              Blocked road
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-amber-400" />
+              Backup power
             </span>
           </div>
         )}

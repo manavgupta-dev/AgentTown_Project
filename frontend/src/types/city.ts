@@ -15,9 +15,23 @@
 
 export type CrisisScenario = 'normal' | 'blackout' | 'closure' | 'both';
 
+export type EmergencyDistrict = 'north' | 'central' | 'south';
+
 export type AgentId = 'emergency' | 'electricity' | 'traffic' | 'waste';
 
 export type AgentStatus = 'READY' | 'DECIDING' | 'DONE' | 'ERROR';
+
+export interface SimEmergencyLocation {
+  district: EmergencyDistrict;
+  label: string;
+  junction: string;
+}
+
+export interface MissionStage {
+  nodes: string[];
+  roads: string[];
+  minutes: number;
+}
 
 export interface SimJunction {
   id: string;
@@ -43,12 +57,16 @@ export interface AgentMapResponse {
   roads: SimRoad[];
   hospitals: SimHospital[];
   ambulance_base: string;
+  emergency_locations?: SimEmergencyLocation[];
+  default_emergency_district?: EmergencyDistrict;
+  pickup_minutes?: number;
 }
 
 /** Request body for POST /agents/run */
 export interface AgentRunRequest {
   crisis: CrisisScenario;
   coordinated: boolean;
+  emergency_location?: EmergencyDistrict;
 }
 
 /** Individual report in POST /agents/run -> agents[] */
@@ -71,6 +89,11 @@ export interface AgentRunResponse {
   coordinated: boolean;
   closed_roads: string[];
   backup_target: string;
+  emergency?: {
+    district: EmergencyDistrict;
+    junction: string;
+    label: string;
+  };
   destination: {
     junction: string;
     hospital: string;
@@ -79,6 +102,15 @@ export interface AgentRunResponse {
     nodes: string[];
     roads: string[];
   };
+  mission?: {
+    stage1: MissionStage;
+    stage2: MissionStage;
+  };
+  response_minutes?: number;
+  pickup_minutes?: number;
+  transport_minutes?: number;
+  waste_delay_minutes?: number;
+  waste_delay_stage?: 'stage1' | 'stage2' | 'none';
   arrival_minutes: number;
   agents: AgentReport[];
   events: SimulationEvent[];

@@ -18,11 +18,13 @@ import {
   YAxis,
 } from 'recharts';
 import { cn } from '../../utils/cn';
+import { formatBackupTarget } from '../../utils/formatters';
 import type { AgentRunResponse, CrisisScenario } from '../../types/city';
 
 export interface ComparisonPair {
   scenario: CrisisScenario;
   scenarioLabel: string;
+  emergencyLabel?: string;
   independent: AgentRunResponse;
   coordinated: AgentRunResponse;
 }
@@ -46,23 +48,23 @@ function buildSummary(
   const backupClause =
     coordinated.backup_target !== 'none' &&
     coordinated.backup_target !== independent.backup_target
-      ? ` and prioritized backup power for ${coordinated.backup_target}`
+      ? ` and allocated backup power to ${formatBackupTarget(coordinated.backup_target)}`
       : '';
   const diversionClause = !sameHospital
     ? ` (routing to ${coordinated.destination.hospital} instead of ${independent.destination.hospital})`
     : '';
 
   if (timeSaved === null) {
-    return 'Comparison completed, but one or both arrival times from the backend were unavailable.';
+    return 'Comparison completed, but one or both mission times from the backend were unavailable.';
   }
   if (timeSaved > 0) {
-    return `Agent coordination reduced the simulated ambulance arrival time by ${timeSaved} ${timeSaved === 1 ? 'minute' : 'minutes'}${backupClause}${diversionClause}.`;
+    return `Agent teamwork reduced total simulated mission time by ${timeSaved} ${timeSaved === 1 ? 'minute' : 'minutes'}${backupClause}${diversionClause}.`;
   }
   if (timeSaved === 0) {
-    return `Both modes produced the same simulated arrival time (${coordinated.arrival_minutes} min) for this scenario${backupClause}${diversionClause}.`;
+    return `Both modes produced the same total simulated mission time (${coordinated.arrival_minutes} min) for this scenario${backupClause}${diversionClause}.`;
   }
   const slower = Math.abs(timeSaved);
-  return `In this simulated run, coordinated mode arrived ${slower} ${slower === 1 ? 'minute' : 'minutes'} later than independent mode${backupClause}${diversionClause}.`;
+  return `In this simulated run, teamwork mode had a ${slower}-${slower === 1 ? 'minute' : 'minutes'} longer mission time than independent mode${backupClause}${diversionClause}.`;
 }
 
 /**
@@ -109,7 +111,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
   const maxEta = Math.max(indEta ?? 0, coordEta ?? 0, 10);
   const summary = buildSummary(independent, coordinated, timeSaved);
 
-  const formatBackup = (val: string) => (val === 'none' ? 'Not needed' : val);
+  const formatBackup = formatBackupTarget;
 
   return (
     <section
@@ -125,6 +127,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
           <div>
             <h2 className="text-sm font-semibold text-white">
               Mode Comparison — {scenarioLabel}
+              {comparison.emergencyLabel ? ` · ${comparison.emergencyLabel}` : ''}
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
               Same scenario run twice: without teamwork vs. with teamwork
@@ -282,11 +285,20 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                 OFF
               </span>
             </div>
-            <div className="mt-3 space-y-2.5 text-xs">
+            <div className="mt-3 space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-slate-400">
                   <Clock className="h-3.5 w-3.5" />
-                  Arrival time
+                  Patient response
+                </span>
+                <span className="font-mono font-semibold text-slate-200">
+                  {independent.response_minutes !== undefined ? `${independent.response_minutes} min` : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-slate-400">
+                  <Clock className="h-3.5 w-3.5" />
+                  Total mission time
                 </span>
                 <span className="font-mono font-bold text-white">
                   {indEta !== null ? `${indEta} min` : '—'}
@@ -326,11 +338,20 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                 ON
               </span>
             </div>
-            <div className="mt-3 space-y-2.5 text-xs">
+            <div className="mt-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-slate-300">
+                  <Clock className="h-3.5 w-3.5 text-cyan-300" />
+                  Patient response
+                </span>
+                <span className="font-mono font-semibold text-emerald-100">
+                  {coordinated.response_minutes !== undefined ? `${coordinated.response_minutes} min` : '—'}
+                </span>
+              </div>
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-slate-300">
                   <Clock className="h-3.5 w-3.5 text-emerald-300" />
-                  Arrival time
+                  Total mission time
                 </span>
                 <span className="font-mono font-bold text-emerald-200">
                   {coordEta !== null ? `${coordEta} min` : '—'}

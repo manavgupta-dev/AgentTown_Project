@@ -29,10 +29,11 @@ class TrafficAgent(Agent):
         destination: str,
         context: CityContext,
         backup_target: str,
+        start: str = AMBULANCE_BASE,
     ) -> tuple[list[str], list[str], int] | None:
-        distances = {AMBULANCE_BASE: 0}
+        distances = {start: 0}
         previous: dict[str, tuple[str, str]] = {}
-        queue: list[tuple[int, str]] = [(0, AMBULANCE_BASE)]
+        queue: list[tuple[int, str]] = [(0, start)]
 
         while queue:
             distance, junction = heappop(queue)
@@ -68,7 +69,7 @@ class TrafficAgent(Agent):
         junctions = [destination]
         road_ids = []
         current = destination
-        while current != AMBULANCE_BASE:
+        while current != start:
             parent, road_id = previous[current]
             road_ids.append(road_id)
             junctions.append(parent)

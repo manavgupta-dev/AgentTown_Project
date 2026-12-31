@@ -1,5 +1,6 @@
 import { History, Trash2 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { formatBackupTarget } from '../../utils/formatters';
 
 export interface RunHistoryEntry {
   id: string;
@@ -87,7 +88,7 @@ export function RunHistoryTable({ entries, onClear }: RunHistoryTableProps) {
                   </td>
                   <td className="px-4 py-2.5 text-slate-300">{entry.hospital}</td>
                   <td className="px-4 py-2.5 text-slate-300">
-                    {entry.backupTarget === 'none' ? 'Not needed' : entry.backupTarget}
+                    {formatBackupTarget(entry.backupTarget)}
                   </td>
                   <td className="px-4 py-2.5 text-right font-mono text-[11px] text-slate-500">
                     {entry.timestamp}

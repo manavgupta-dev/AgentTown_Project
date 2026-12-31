@@ -1,3 +1,4 @@
+import { formatBackupTarget } from './formatters';
 import type { AgentId, AgentRunResponse, SimulationEvent } from '../types/city';
 
 export type CityActorId = AgentId | 'coordinator';
@@ -112,25 +113,40 @@ export function parseSimulationEvents(
     let triggersAmbulance = false;
 
     // Only add directional arrows where the actual backend message describes an action/request
-    if (lower.includes('request the same backup unit')) {
+    if (lower.includes('medical emergency reported')) {
+      tone = 'conflict';
+      actors.add('emergency');
+    } else if (lower.includes('ambulance dispatched')) {
+      tone = 'route';
+      actors.add('emergency');
+    } else if (lower.includes('request the single mobile backup') || lower.includes('request the same backup unit')) {
       tone = 'conflict';
       actors.add('emergency');
       actors.add('traffic');
       if (result.coordinated) {
         actors.add('coordinator');
         links.push(
-          { from: 'emergency', to: 'coordinator', label: 'Hospital backup', tone: 'rose' },
-          { from: 'traffic', to: 'coordinator', label: 'Signal backup', tone: 'cyan' },
+          { from: 'emergency', to: 'coordinator', label: 'Hospital power', tone: 'rose' },
+          { from: 'traffic', to: 'coordinator', label: 'Signal power', tone: 'cyan' },
         );
       }
-    } else if (lower.includes('coordinator prioritizes') && lower.includes('electricity powers')) {
+    } else if (lower.includes('coordinator allocates backup power to north hospital') || (lower.includes('coordinator prioritizes') && lower.includes('electricity powers'))) {
       tone = 'decision';
       actors.add('coordinator');
       actors.add('electricity');
       actors.add('emergency');
       links.push(
-        { from: 'coordinator', to: 'electricity', label: 'Life-safety priority', tone: 'emerald' },
-        { from: 'electricity', to: 'emergency', label: 'Power confirmed', tone: 'amber' },
+        { from: 'coordinator', to: 'electricity', label: 'Power North Hosp.', tone: 'emerald' },
+        { from: 'electricity', to: 'emergency', label: 'Hospital powered', tone: 'amber' },
+      );
+    } else if (lower.includes('coordinator allocates backup power to traffic signals')) {
+      tone = 'decision';
+      actors.add('coordinator');
+      actors.add('electricity');
+      actors.add('traffic');
+      links.push(
+        { from: 'coordinator', to: 'electricity', label: 'Power signals', tone: 'emerald' },
+        { from: 'electricity', to: 'traffic', label: 'Signals restored', tone: 'amber' },
       );
     } else if (lower.includes('without coordination') && lower.includes('electricity assigns')) {
       tone = 'warning';
@@ -148,6 +164,11 @@ export function parseSimulationEvents(
       if (result.coordinated) {
         links.push({ from: 'traffic', to: 'coordinator', label: 'Detour alert', tone: 'cyan' });
       }
+    } else if (lower.includes('safe route calculated')) {
+      tone = 'route';
+      actors.add('traffic');
+      actors.add('emergency');
+      links.push({ from: 'traffic', to: 'emergency', label: '2-stage route', tone: 'cyan' });
     } else if (lower.includes('waste clears') && lower.includes('traffic confirms')) {
       tone = 'decision';
       actors.add('waste');
@@ -159,20 +180,16 @@ export function parseSimulationEvents(
           { from: 'traffic', to: 'coordinator', label: 'Route confirmed', tone: 'cyan' },
         );
       }
-    } else if (lower.includes('remains on the ambulance route')) {
+    } else if (lower.includes('waste truck remained')) {
       tone = 'warning';
       actors.add('waste');
-    } else if (lower.includes('ambulance routed via')) {
+    } else if (lower.includes('patient reached') || lower.includes('patient picked up')) {
+      tone = 'decision';
+      actors.add('emergency');
+    } else if (lower.includes('patient arrived at')) {
       tone = 'route';
       triggersAmbulance = true;
       actors.add('emergency');
-      actors.add('traffic');
-      links.push({
-        from: 'traffic',
-        to: 'emergency',
-        label: `Route (${result.arrival_minutes}m)`,
-        tone: 'emerald',
-      });
     }
 
     const actorList = Array.from(actors);
@@ -225,21 +242,21 @@ export function getCoordinatorSummary(result: AgentRunResponse | null): {
     return {
       modeLabel: 'BYPASSED',
       message: 'Coordination disabled for this run. Agents acted independently without central arbitration.',
-      detail: `Result: backup sent to "${result.backup_target}", routed to ${result.destination.hospital} (${result.arrival_minutes} min).`,
+      detail: `Result: backup sent to ${formatBackupTarget(result.backup_target)}, routed to ${result.destination.hospital} (${result.arrival_minutes} min).`,
     };
   }
   if (result.backup_target === 'North Hospital') {
     return {
       modeLabel: 'COORDINATED',
-      message: 'Prioritized hospital life safety over traffic signals and allocated backup power to North Hospital.',
-      detail: `Destination: ${result.destination.hospital} · ETA ${result.arrival_minutes} min.`,
+      message: 'Allocated backup power to North Hospital because it minimized total emergency mission time.',
+      detail: `Destination: ${result.destination.hospital} · Total ${result.arrival_minutes} min.`,
     };
   }
   if (result.backup_target === 'traffic signals') {
     return {
       modeLabel: 'COORDINATED',
-      message: 'No hospital request competed for backup power; allocated reserve unit to traffic signals.',
-      detail: `Destination: ${result.destination.hospital} · ETA ${result.arrival_minutes} min.`,
+      message: 'Allocated backup power to traffic signals because South Hospital remained powered and produced a faster total mission.',
+      detail: `Destination: ${result.destination.hospital} · Total ${result.arrival_minutes} min.`,
     };
   }
   return {

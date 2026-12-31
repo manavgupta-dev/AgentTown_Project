@@ -30,6 +30,14 @@ HOSPITALS = [
     {"name": "South Hospital", "junction": "C3"},
 ]
 AMBULANCE_BASE = "A1"
+DEFAULT_EMERGENCY_DISTRICT = "central"
+EMERGENCY_LOCATIONS = {
+    "north": {"label": "North District", "junction": "A2"},
+    "central": {"label": "Central District", "junction": "B2"},
+    "south": {"label": "South District", "junction": "C2"},
+}
+# Simulation assumption: fixed duration (in minutes) to stabilize and load the patient.
+PICKUP_MINUTES = 2
 WASTE_BLOCKED_ROADS = frozenset({"R10"})
 
 
@@ -42,4 +50,10 @@ def get_city_map() -> dict:
         "roads": [road.copy() for road in ROADS],
         "hospitals": [hospital.copy() for hospital in HOSPITALS],
         "ambulance_base": AMBULANCE_BASE,
+        "emergency_locations": [
+            {"district": district, **details}
+            for district, details in EMERGENCY_LOCATIONS.items()
+        ],
+        "default_emergency_district": DEFAULT_EMERGENCY_DISTRICT,
+        "pickup_minutes": PICKUP_MINUTES,
     }

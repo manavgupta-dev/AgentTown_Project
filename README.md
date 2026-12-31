@@ -1,85 +1,142 @@
-# AgentTown_Project
-A simulated city where four independent service agents coordinate city operations.
+# AgentTown — AI Smart City Simulator
 
-Features:
-- Traffic management agent.
-- Electricity management agent.
-- Emergency response agent.
-- Waste management agent.
-- A central dashboard showing decisions.
-Unique twist: Introduce a crisis, such as a road closure or power shortage, and watch the agents coordinate.
+AgentTown is a simulated mini city where four rule-based Python agents — **Emergency**, **Traffic**, **Electricity**, and **Waste Management** — coordinate city operations during crises, guided by a **Central Coordinator** and visualized through an interactive **React + 2.5D Isometric SVG** dashboard.
 
-Tech: Python agents, FastAPI, and an HTML/CSS/JavaScript dashboard.
+> **Important note:** All agent decisions, routing calculations, and timings are deterministic Python rule-based simulation outputs (Dijkstra shortest path + conflict resolution). **AgentTown does not use live LLM calls or real-world city telemetry.**
 
-Demo: Close a major road and show the traffic and emergency agents adapting their decisions.
+---
 
+## Architecture
 
-## Run the visual agent demo
+The FastAPI backend exposes **two strictly separated city models** that never share state:
 
-The page is served by FastAPI. Its four Python agents make the decisions shown on the dashboard.
+1. **9-Junction AI Crisis Simulator** (`agents/`, `simulation.py`) — powers the main **City Simulator** view via `GET /agents/map` and `POST /agents/run`.
+   - 9 junctions (`A1`–`C3`), 12 bidirectional roads (`R1`–`R12`) weighted by travel minutes.
+   - 2 hospitals: **North Hospital (`A3`)** and **South Hospital (`C3`)**; **Ambulance Station (`A1`)**.
+   - 3 emergency locations: **North District (`A2`)**, **Central District (`B2`, default)**, **South District (`C2`)**.
+   - Stateless per-request simulation (making side-by-side comparisons completely fair and isolated).
+2. **4-Junction Live City Grid** (`city_data.py`) — powers the **Live City Monitor** view via `WS /ws`, `/city`, `/route`, `/close/{road}`, `/open/{road}`, `/traffic/{road}/{cars}`, `/power/{junction}/{level}`, `/reset`, and `POST /decision`.
+   - Separate mutable in-memory state pushed over WebSocket every 2 seconds.
 
-In PowerShell, run these commands from the project folder:
-
+```text
+AgentTown_Project/
+├── agents/
+│   ├── __init__.py       # Package marker
+│   ├── base.py           # CityContext, AgentReport, abstract Agent interface
+│   ├── map_data.py       # 9-junction graph, hospitals, emergency locations, PICKUP_MINUTES
+│   ├── emergency.py      # Hospital selection & patient emergency handling
+│   ├── electricity.py    # Power monitoring & independent backup allocation
+│   ├── traffic.py        # Dijkstra routing for both mission stages
+│   ├── waste.py          # Corridor conflict & clearance logic (R10)
+│   └── coordinator.py    # CityCoordinator (backup-power optimization)
+├── simulation.py         # Two-stage mission orchestration & event timeline
+├── server.py             # FastAPI app, CORS, REST + WebSocket endpoints
+├── city_data.py          # Separate 4-junction mutable live city state
+├── test.py               # Unit tests (structure, all 24 combinations, edge cases)
+├── agenttown_demo.html   # Legacy single-file HTML demo served at GET /
+└── frontend/             # React + Vite + TypeScript + Tailwind + Recharts UI
 ```
+
+---
+
+## Four Agents & Coordinator Logic
+
+| Component | Responsibility |
+|---|---|
+| **Emergency Agent** (`agents/emergency.py`) | Receives the medical emergency, dispatches the ambulance, evaluates all reachable powered hospitals from the patient's junction using actual Stage 2 travel times, and deterministically picks the fastest hospital (tie-breaker: `North Hospital` before `South Hospital`). |
+| **Traffic Agent** (`agents/traffic.py`) | Calculates open Dijkstra shortest paths for both Stage 1 (`base → patient`) and Stage 2 (`patient → hospital`), avoiding closed roads and applying `+2 min/road` signal delay during blackouts when signals lack backup power. |
+| **Electricity Agent** (`agents/electricity.py`) | Monitors grid status and manages one mobile backup unit. Acting independently (Teamwork OFF), it assigns backup power to `Traffic Signals` if Traffic requests them, leaving North Hospital unpowered. |
+| **Waste Management Agent** (`agents/waste.py`) | When coordinated (Teamwork ON), clears trucks from the emergency corridor (`0 min` delay). Acting independently (Teamwork OFF), a truck remaining on `R10` adds a single `+3 min` delay to the leg using `R10`. |
+| **Central Coordinator** (`agents/coordinator.py`) | During a blackout with Teamwork ON, evaluates **both** `"North Hospital"` (keeps `A3` powered; signals dark) and `"traffic signals"` (signals restored; only South Hospital powered) across the full two-stage mission, choosing whichever yields the **lowest total mission time** (tie-breaker favors `"North Hospital"` to keep both hospitals operational). |
+
+---
+
+## Two-Stage Ambulance Mission
+
+Every simulation executes one complete mission:
+
+1. **Stage 1 — Patient Response** (cyan route): `Ambulance Station (A1)` → `Patient Location (A2 / B2 / C2)`
+2. **Patient Pickup**: fixed simulation assumption **`PICKUP_MINUTES = 2`** to stabilize and load the patient.
+3. **Stage 2 — Hospital Transport** (emerald route): `Patient Location` → `Selected Powered Hospital (A3 / C3)`
+
+Invariant verified across all 24 scenario × mode × location combinations:
+
+```text
+Total Mission Time = Patient Response Time + Patient Pickup Time (2 min) + Patient Transport Time
+```
+
+Waste delay (`+3 min` on `R10` when Teamwork is OFF) is counted **at most once** in the stage that traverses `R10`.
+
+---
+
+## Crisis Scenarios
+
+| Scenario Key | UI Label | Condition |
+|---|---|---|
+| `normal` | Normal Operations | All roads open, grid stable |
+| `closure` | Road Closure | Road `R1` closed (barricaded & excluded from routing) |
+| `blackout` | Power Failure | North District blackout; 1 mobile backup unit available |
+| `both` | Combined Emergency | North District blackout + `R1` closed |
+
+Each scenario can be run at **North District (`A2`)**, **Central District (`B2`)**, or **South District (`C2`)**, with **Agent Teamwork ON** (coordinated) or **OFF** (independent).
+
+---
+
+## Setup & Run Instructions (PowerShell)
+
+### 1. Backend (FastAPI on port `8000`)
+
+```powershell
+python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 .\venv\Scripts\python.exe -m uvicorn server:app --reload
 ```
 
-Then open http://127.0.0.1:8000/ in your browser. Keep the PowerShell window open while you use the demo.
+- API docs: http://127.0.0.1:8000/docs
+- Legacy HTML demo: http://127.0.0.1:8000/
+- WebSocket stream: `ws://127.0.0.1:8000/ws`
 
-Suggested judge demo:
-1. Choose **Blackout + road closure — combined crisis** and run with **Agents coordinate** selected.
-2. Point out the agents' competing requests, the coordinator's power decision, the ambulance route, and the waste truck moving aside.
-3. Switch to **Agents act independently** and run again. Compare the hospital diversion and estimated arrival time.
+### 2. Frontend (React + Vite on port `5173`)
 
-The displayed times are illustrative simulation estimates, not live city data or an LLM response.
+In a second PowerShell window from the project folder:
 
-## Agent project structure
-
-All agents are kept together in one `agents/` folder, with one Python file per responsibility so teammates can work on separate files:
-
-```
-agents/
-  __init__.py     package marker
-  base.py         shared Agent interface and report/context types
-  emergency.py    emergency response decisions
-  electricity.py  power decisions
-  traffic.py      route finding
-  waste.py        truck and route conflicts
-  coordinator.py  resolves cross-agent resource conflicts
-  map_data.py     shared junction, road, and hospital data
-simulation.py              connects agents for one simulation run
-test.py                    integration and structure tests
+```powershell
+npm.cmd --prefix frontend install
+npm.cmd --prefix frontend run dev
 ```
 
-There are no separate folders for individual agents. A teammate can own one agent file; the shared `base.py` defines the contract, and `simulation.py` is the integration point. Coordinate before changing those shared files.
+Open **http://localhost:5173/** in Chrome. Vite automatically proxies API and WebSocket requests to `http://127.0.0.1:8000`.
 
-Run the tests from the project folder:
+### 3. Tests & Production Build
 
-```
+```powershell
+# Backend unit tests
 .\venv\Scripts\python.exe -m unittest -v test
+
+# Frontend TypeScript check + production build
+npm.cmd --prefix frontend run build
 ```
 
-## Backend (Member 1)
+---
 
-Run:
+## Recommended Hackathon Demo Sequence
 
-```
-python -m pip install -r requirements.txt
-python -m uvicorn server:app --reload
-```
+1. **Default Central (`B2`) + Normal Operations + Teamwork ON** — click **Start Simulation** to show the clean 2.5D city, cyan Stage 1 route to the patient, pickup pause, emerald Stage 2 route to the hospital, and compact 5-stage timeline.
+2. **North District (`A2`) + Power Failure** — click **Compare Results** to show the Coordinator powering **North Hospital** (`12 min`) vs independent mode diverting to **South Hospital** (`16 min`, `4 min` saved).
+3. **Central District (`B2`) + Power Failure** — show the Coordinator intelligently powering **Traffic Signals** and using already-powered **South Hospital** (`16 min`) instead of blindly powering North Hospital.
+4. **South District (`C2`) + Combined Emergency** — click **Compare Results** to demonstrate **Waste Agent** clearing `R10` (`14 min` vs `17 min`, `3 min` saved).
+5. Switch to **Advanced Mode** to show the **Agent Negotiation Network**, **Agent Communication Feed**, **Session Run History**, and road/junction IDs.
+6. Switch to **Live Monitor** in the left sidebar to demonstrate real-time WebSocket updates and road toggles on the separate 4-junction grid.
 
-Open http://127.0.0.1:8000/docs to test everything.
+---
 
-| Address | What it does |
-|---|---|
-| /city | City data |
-| /route | Ambulance route |
-| /close/{road} and /open/{road} | Close or open a road |
-| /traffic/{road}/{cars} | Set traffic |
-| /power/{junction}/{level} | Set power level |
-| /reset | Restart the demo |
-| /agents/map | City map used by the visual dashboard |
-| /agents/run (POST) | Run the four Python agents for a crisis |
-| /decision (POST) | Check an agent's route |
-| /ws (WebSocket) | Live updates |
+## Simulation Assumptions & Limitations
+
+- All agent decisions are deterministic rule-based Python logic (no live LLM API calls).
+- Patient pickup duration is fixed at `PICKUP_MINUTES = 2`.
+- Blackout signal delay is modeled as a flat `+2 min` per road when backup power is not allocated to `Traffic Signals`.
+- Waste truck conflicts are modeled on road `R10` (`+3 min` when Teamwork is OFF).
+- Animation playback runs over a fixed visual sequence (`~6.4s`) distinct from simulated mission minutes.
+- Session run history in Advanced Mode is stored in memory only (clears on page refresh).
+- The legacy `agenttown_demo.html` page remains functional using the combined `route` field, though it does not render Stage 1/Stage 2 colors or the patient pickup marker.
+- FastAPI CORS allows `http://localhost:5173` and `http://localhost:3000`; use `localhost` when opening the Vite dev server.
