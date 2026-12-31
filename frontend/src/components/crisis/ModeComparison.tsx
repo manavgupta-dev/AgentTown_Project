@@ -93,13 +93,13 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
 
   const chartData = [
     {
-      mode: 'Coordinator OFF',
+      mode: 'Without teamwork',
       minutes: indEta ?? 0,
       fill: '#64748b',
       label: indEta !== null ? `${indEta} min` : '—',
     },
     {
-      mode: 'Coordinator ON',
+      mode: 'With teamwork',
       minutes: coordEta ?? 0,
       fill: '#10b981',
       label: coordEta !== null ? `${coordEta} min` : '—',
@@ -127,7 +127,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
               Mode Comparison — {scenarioLabel}
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Same scenario run twice with Coordinator OFF and ON (simulated backend results)
+              Same scenario run twice: without teamwork vs. with teamwork
             </p>
           </div>
         </div>
@@ -192,7 +192,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                 <YAxis
                   type="category"
                   dataKey="mode"
-                  width={106}
+                  width={118}
                   axisLine={false}
                   tickLine={false}
                   tick={{ fill: '#cbd5e1', fontSize: 11, fontWeight: 500 }}
@@ -276,7 +276,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
           <div className="rounded-xl border border-slate-700/70 bg-slate-900/60 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-200">
-                Independent Agents
+                Without teamwork
               </span>
               <span className="rounded-full border border-slate-600/70 bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-300">
                 OFF
@@ -320,7 +320,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
           <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/8 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-white">
-                Coordinated Agents
+                With teamwork
               </span>
               <span className="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                 ON

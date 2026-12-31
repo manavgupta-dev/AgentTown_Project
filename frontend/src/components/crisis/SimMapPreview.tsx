@@ -46,6 +46,8 @@ interface SimMapPreviewProps {
   result: AgentRunResponse | null;
   /** Optional external counter incremented by synchronized crisis replay when routing starts. */
   ambulanceTrigger?: number;
+  /** Hides road/junction IDs and technical badges for a clean city-first experience. */
+  simpleMode?: boolean;
 }
 
 interface AmbientCarDef {
@@ -96,6 +98,7 @@ export function SimMapPreview({
   scenario,
   result,
   ambulanceTrigger = 0,
+  simpleMode = false,
 }: SimMapPreviewProps) {
   const layout = useMemo(() => buildIsoLayout(map), [map]);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -320,22 +323,26 @@ export function SimMapPreview({
         className="city-grid-bg relative overflow-hidden rounded-xl border border-slate-800/90 bg-[radial-gradient(ellipse_at_50%_40%,#0f1d32_0%,#060b14_78%)] select-none"
         style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
       >
-        {/* Top-left floating camera & simulation status chip */}
-        <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-cyan-500/25 bg-[#070b12]/85 px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wider text-cyan-300 backdrop-blur">
-            2.5D SMART CITY
-          </span>
-          {isBlackout && (
-            <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 font-mono text-[10px] font-semibold text-rose-200 backdrop-blur">
-              {northHospitalBackedUp ? 'BLACKOUT · HOSPITAL BACKED UP' : 'NORTH DISTRICT BLACKOUT'}
-            </span>
-          )}
-          {activeClosedRoads.size > 0 && (
-            <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 font-mono text-[10px] font-semibold text-rose-200 backdrop-blur">
-              CLOSED: {Array.from(activeClosedRoads).join(', ')}
-            </span>
-          )}
-        </div>
+        {/* Top-left floating status chip (only crisis indicators in Simple Mode) */}
+        {(!simpleMode || isBlackout || activeClosedRoads.size > 0) && (
+          <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2">
+            {!simpleMode && (
+              <span className="rounded-full border border-cyan-500/25 bg-[#070b12]/85 px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wider text-cyan-300 backdrop-blur">
+                2.5D SMART CITY
+              </span>
+            )}
+            {isBlackout && (
+              <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
+                {northHospitalBackedUp ? 'Backup Power Active' : 'Power Cut'}
+              </span>
+            )}
+            {activeClosedRoads.size > 0 && (
+              <span className="rounded-full border border-rose-500/35 bg-rose-950/85 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
+                {simpleMode ? 'Road Blocked' : `CLOSED: ${Array.from(activeClosedRoads).join(', ')}`}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Top-right floating map controls */}
         <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-xl border border-slate-700/70 bg-[#070b12]/85 p-1 backdrop-blur">
@@ -384,9 +391,13 @@ export function SimMapPreview({
 
         {/* SVG Scene — tightly cropped viewBox so entire 2.5D city including South Hospital fits cleanly */}
         <svg
-          viewBox="12 40 836 500"
+          viewBox="12 36 836 508"
           preserveAspectRatio="xMidYMid meet"
-          className="block h-auto w-full max-h-[calc(100vh-248px)] min-h-[300px]"
+          className={
+            simpleMode
+              ? 'block h-auto w-full max-h-[calc(100vh-286px)] min-h-[280px]'
+              : 'block h-auto w-full max-h-[calc(100vh-248px)] min-h-[300px]'
+          }
           role="img"
           aria-label="2.5D isometric AgentTown 9-junction smart city map"
         >
@@ -647,29 +658,31 @@ export function SimMapPreview({
                     {isClosed && (
                       <RoadBarricade x={midX} y={midY} angleDeg={angleDeg} />
                     )}
-                    {/* Road ID pill */}
-                    <g transform={`translate(${midX}, ${midY - (isClosed ? 18 : 13)})`}>
-                      <rect
-                        x={-24}
-                        y={-7.5}
-                        width={48}
-                        height={14}
-                        rx={7}
-                        fill="rgba(7, 11, 18, 0.88)"
-                        stroke={isClosed ? '#fb7185' : isRoute ? '#34d399' : 'rgba(100,116,139,0.5)'}
-                        strokeWidth={0.9}
-                      />
-                      <text
-                        y={2.5}
-                        textAnchor="middle"
-                        fill={isClosed ? '#fda4af' : isRoute ? '#6ee7b7' : '#cbd5e1'}
-                        fontSize="7.8"
-                        fontWeight="600"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {road.id} · {road.minutes}m
-                      </text>
-                    </g>
+                    {/* Road ID pill (hidden in Simple Mode; still available on hover tooltip) */}
+                    {!simpleMode && (
+                      <g transform={`translate(${midX}, ${midY - (isClosed ? 18 : 13)})`}>
+                        <rect
+                          x={-24}
+                          y={-7.5}
+                          width={48}
+                          height={14}
+                          rx={7}
+                          fill="rgba(7, 11, 18, 0.88)"
+                          stroke={isClosed ? '#fb7185' : isRoute ? '#34d399' : 'rgba(100,116,139,0.5)'}
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          y={2.5}
+                          textAnchor="middle"
+                          fill={isClosed ? '#fda4af' : isRoute ? '#6ee7b7' : '#cbd5e1'}
+                          fontSize="7.8"
+                          fontWeight="600"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {road.id} · {road.minutes}m
+                        </text>
+                      </g>
+                    )}
                   </g>
                 );
               })}
@@ -720,23 +733,36 @@ export function SimMapPreview({
                   onMouseMove={(e) => handleHover(jTooltip, e)}
                   onMouseLeave={handleLeave}
                 >
-                  <ellipse
-                    rx={17}
-                    ry={9.5}
-                    fill={isOutage ? '#4c0519' : onRoute ? '#064e3b' : '#1e293b'}
-                    stroke={isOutage ? '#fb7185' : onRoute ? '#34d399' : '#64748b'}
-                    strokeWidth={onRoute || isOutage ? 2 : 1.2}
-                  />
-                  <text
-                    y={3}
-                    textAnchor="middle"
-                    fill={isOutage ? '#fecdd3' : onRoute ? '#d1fae5' : '#e2e8f0'}
-                    fontSize="8.8"
-                    fontWeight="700"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {node.id}
-                  </text>
+                  {simpleMode ? (
+                    <ellipse
+                      rx={onRoute || isOutage ? 9 : 6.5}
+                      ry={onRoute || isOutage ? 5 : 3.8}
+                      fill={isOutage ? '#fb7185' : onRoute ? '#34d399' : '#334155'}
+                      stroke={onRoute || isOutage ? '#f8fafc' : '#64748b'}
+                      strokeWidth={onRoute || isOutage ? 1.4 : 0.8}
+                      opacity={0.9}
+                    />
+                  ) : (
+                    <>
+                      <ellipse
+                        rx={17}
+                        ry={9.5}
+                        fill={isOutage ? '#4c0519' : onRoute ? '#064e3b' : '#1e293b'}
+                        stroke={isOutage ? '#fb7185' : onRoute ? '#34d399' : '#64748b'}
+                        strokeWidth={onRoute || isOutage ? 2 : 1.2}
+                      />
+                      <text
+                        y={3}
+                        textAnchor="middle"
+                        fill={isOutage ? '#fecdd3' : onRoute ? '#d1fae5' : '#e2e8f0'}
+                        fontSize="8.8"
+                        fontWeight="700"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {node.id}
+                      </text>
+                    </>
+                  )}
                 </g>
               );
             })}
@@ -1015,6 +1041,7 @@ export function SimMapPreview({
                 cx={basePt.x}
                 cy={basePt.y - 44}
                 junctionId={map.ambulance_base}
+                showId={!simpleMode}
                 tooltip={{
                   title: 'Ambulance Station',
                   badge: 'DISPATCH BASE',
@@ -1144,36 +1171,55 @@ export function SimMapPreview({
             </div>
           </div>
         )}
+        {/* Ultra-minimal translucent micro-legend inside map in Simple Mode */}
+        {simpleMode && (
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden flex-wrap items-center gap-3 rounded-full border border-slate-800/80 bg-[#070b12]/80 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur sm:flex">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-3 rounded-sm bg-emerald-400" />
+              Emergency route
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-white ring-1 ring-rose-400" />
+              Ambulance
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-sm bg-rose-500" />
+              Crisis
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Clear Map Legend */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3.5 py-2.5 text-[11px] text-slate-400">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-4 rounded-sm bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]" />
-            Emergency route
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-white ring-2 ring-rose-400" />
-            Simulated ambulance
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-3.5 rounded-sm bg-slate-500/80" />
-            Ambient traffic <em className="text-slate-500">(decorative)</em>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-4 rounded-sm border border-rose-400 bg-rose-900" />
-            Closed road barricade
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
-            Waste truck / backup
+      {/* Full Legend (Advanced Details only) */}
+      {!simpleMode && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3.5 py-2.5 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-4 rounded-sm bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]" />
+              Emergency route
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-white ring-2 ring-rose-400" />
+              Simulated ambulance
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-3.5 rounded-sm bg-slate-500/80" />
+              Ambient traffic <em className="text-slate-500">(decorative)</em>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-4 rounded-sm border border-rose-400 bg-rose-900" />
+              Closed road barricade
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
+              Waste truck / backup
+            </span>
+          </div>
+          <span className="font-mono text-[10px] text-slate-500">
+            {map.junctions.length} junctions · {map.roads.length} roads · Ctrl+scroll to zoom · Drag to pan
           </span>
         </div>
-        <span className="font-mono text-[10px] text-slate-500">
-          {map.junctions.length} junctions · {map.roads.length} roads · Ctrl+scroll to zoom · Drag to pan
-        </span>
-      </div>
+      )}
     </div>
   );
 }

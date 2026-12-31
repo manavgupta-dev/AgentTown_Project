@@ -1,15 +1,12 @@
 import { useCallback, useState } from 'react';
-import { Header } from './components/layout/Header';
-import { Sidebar } from './components/layout/Sidebar';
+import { TopNav, type NavTab } from './components/layout/TopNav';
 import { useCitySocket } from './hooks/useCitySocket';
 import { CrisisSimulatorView } from './views/CrisisSimulatorView';
 import { LiveMonitorView } from './views/LiveMonitorView';
-import type { ConnectionState, ViewId } from './types/city';
+import type { ConnectionState } from './types/city';
 
 export function App() {
-  const [activeView, setActiveView] = useState<ViewId>('crisis-simulator');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<NavTab>('simulator');
   const [apiState, setApiState] = useState<ConnectionState>('connecting');
   const [refreshToken, setRefreshToken] = useState(0);
 
@@ -26,62 +23,29 @@ export function App() {
   }, []);
 
   const handleRefresh = useCallback(() => {
-    if (activeView === 'crisis-simulator') {
-      setRefreshToken((prev) => prev + 1);
-    } else {
+    if (activeTab === 'live-monitor') {
       reconnectWs();
+    } else {
+      setRefreshToken((prev) => prev + 1);
     }
-  }, [activeView, reconnectWs]);
+  }, [activeTab, reconnectWs]);
 
-  const headerState =
-    activeView === 'crisis-simulator' ? apiState : wsStatus;
-  const headerLabel =
-    activeView === 'crisis-simulator'
-      ? apiState === 'connected'
-        ? 'Connected'
-        : apiState === 'connecting'
-          ? 'Connecting…'
-          : apiState === 'error'
-            ? 'Backend Offline'
-            : 'Offline'
-      : wsStatus === 'connected'
-        ? 'Live (2s updates)'
-        : wsStatus === 'connecting'
-          ? 'Connecting…'
-          : wsStatus === 'error'
-            ? 'Stream Error'
-            : 'Disconnected';
+  const connectionState =
+    activeTab === 'live-monitor' ? wsStatus : apiState;
 
   return (
-    <div className="flex min-h-screen bg-[#070b12] text-slate-100">
-      <Sidebar
-        activeView={activeView}
-        onSelectView={setActiveView}
-        apiState={apiState}
-        wsState={wsStatus}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
+    <div className="flex min-h-screen flex-col bg-[#070b12] text-slate-100">
+      <TopNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        connectionState={connectionState}
+        onRefresh={handleRefresh}
+        refreshing={connectionState === 'connecting'}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Header
-          activeView={activeView}
-          connectionState={headerState}
-          connectionLabel={headerLabel}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onRefresh={handleRefresh}
-          refreshing={headerState === 'connecting'}
-        />
-
-        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-3.5 sm:px-5 lg:px-6">
-          {activeView === 'crisis-simulator' ? (
-            <CrisisSimulatorView
-              onConnectionChange={handleApiStateChange}
-              refreshToken={refreshToken}
-            />
-          ) : (
+      <main className="w-full flex-1 px-4 py-3 sm:px-6">
+        {activeTab === 'live-monitor' ? (
+          <div className="mx-auto max-w-[1440px]">
             <LiveMonitorView
               wsData={wsData}
               wsStatus={wsStatus}
@@ -89,9 +53,15 @@ export function App() {
               lastUpdated={wsLastUpdated}
               onReconnect={reconnectWs}
             />
-          )}
-        </main>
-      </div>
+          </div>
+        ) : (
+          <CrisisSimulatorView
+            mode={activeTab === 'advanced' ? 'advanced' : 'simple'}
+            onConnectionChange={handleApiStateChange}
+            refreshToken={refreshToken}
+          />
+        )}
+      </main>
     </div>
   );
 }

@@ -436,6 +436,7 @@ export function AmbulanceStation({
   cx,
   cy,
   junctionId,
+  showId = true,
   tooltip,
   onHover,
   onLeave,
@@ -443,6 +444,7 @@ export function AmbulanceStation({
   cx: number;
   cy: number;
   junctionId: string;
+  showId?: boolean;
   tooltip: TooltipInfo;
   onHover: HoverHandler;
   onLeave: () => void;
@@ -482,9 +484,9 @@ export function AmbulanceStation({
       </text>
       {/* Badge */}
       <g transform={`translate(${cx}, ${roofY - 18})`}>
-        <rect x={-48} y={-9} width={96} height={17} rx={8.5} fill="rgba(7,11,18,0.9)" stroke="#38bdf8" strokeWidth={1} />
+        <rect x={-52} y={-9} width={104} height={17} rx={8.5} fill="rgba(7,11,18,0.9)" stroke="#38bdf8" strokeWidth={1} />
         <text y={2.5} textAnchor="middle" fill="#7dd3fc" fontSize="8.8" fontWeight="700">
-          Ambulance Base ({junctionId})
+          {showId ? `Ambulance Base (${junctionId})` : 'Ambulance Station'}
         </text>
       </g>
     </g>
