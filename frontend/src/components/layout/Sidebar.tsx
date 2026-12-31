@@ -29,16 +29,16 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   {
     id: 'crisis-simulator',
-    label: 'AI Crisis Simulator',
-    description: '4-agent coordination & routing',
-    modelBadge: '9-node · /agents/*',
+    label: 'Smart City Simulator',
+    description: 'Run emergencies & watch AI agents respond',
+    modelBadge: '9-junction city',
     icon: ShieldAlert,
   },
   {
     id: 'live-monitor',
     label: 'Live City Monitor',
-    description: 'Real-time grid & traffic stream',
-    modelBadge: '4-node · /ws',
+    description: 'Track live traffic & power controls',
+    modelBadge: '4-junction grid',
     icon: Activity,
   },
 ];
@@ -145,16 +145,15 @@ export function Sidebar({
           );
         })}
 
-        {/* Model Separation Note */}
+        {/* Friendly explanation */}
         <div className="mt-6 rounded-xl border border-slate-800/80 bg-slate-900/50 p-3.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <Bot className="h-3.5 w-3.5 text-cyan-400" />
-            Isolated City Models
+            Two Separate City Maps
           </div>
           <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
-            The backend exposes two separate graphs. These views never mix
-            state between the 9-junction agent simulator and the 4-junction
-            live grid.
+            The Simulator and Live Monitor each use their own city map, so
+            changes in one view never affect the other.
           </p>
         </div>
       </nav>
@@ -163,13 +162,11 @@ export function Sidebar({
       <div className="border-t border-slate-800/80 px-4 py-4">
         <p className="mb-2.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
           <Radio className="h-3 w-3" />
-          Backend Channels
+          Connection Status
         </p>
         <div className="space-y-2 text-xs">
           <div className="flex items-center justify-between rounded-lg border border-slate-800/70 bg-slate-900/60 px-2.5 py-2">
-            <span className="font-mono text-[11px] text-slate-300">
-              REST /agents
-            </span>
+            <span className="text-[11px] text-slate-300">Simulator API</span>
             <div className="flex items-center gap-1.5">
               <StatusDot state={apiState} />
               <span className="text-[11px] capitalize text-slate-400">
@@ -178,7 +175,7 @@ export function Sidebar({
             </div>
           </div>
           <div className="flex items-center justify-between rounded-lg border border-slate-800/70 bg-slate-900/60 px-2.5 py-2">
-            <span className="font-mono text-[11px] text-slate-300">WS /ws</span>
+            <span className="text-[11px] text-slate-300">Live Stream</span>
             <div className="flex items-center gap-1.5">
               <StatusDot state={wsState} />
               <span className="text-[11px] capitalize text-slate-400">

@@ -44,6 +44,8 @@ interface SimMapPreviewProps {
   map: AgentMapResponse;
   scenario: CrisisScenario;
   result: AgentRunResponse | null;
+  /** Optional external counter incremented by synchronized crisis replay when routing starts. */
+  ambulanceTrigger?: number;
 }
 
 interface AmbientCarDef {
@@ -89,13 +91,19 @@ function diamondPoints(cx: number, cy: number, hw: number, hh: number): string {
  * Interactive 2.5D isometric smart city map driven strictly by GET /agents/map
  * and POST /agents/run responses.
  */
-export function SimMapPreview({ map, scenario, result }: SimMapPreviewProps) {
+export function SimMapPreview({
+  map,
+  scenario,
+  result,
+  ambulanceTrigger = 0,
+}: SimMapPreviewProps) {
   const layout = useMemo(() => buildIsoLayout(map), [map]);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   // Camera zoom / pan
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; panX: number; panY: number }>({
     active: false,
     startX: 0,
@@ -191,7 +199,7 @@ export function SimMapPreview({ map, scenario, result }: SimMapPreviewProps) {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Ambulance route animation loop (runs when result changes or replay clicked)
+  // Ambulance route animation loop (runs when result changes, local Replay clicked, or external replay triggers)
   useEffect(() => {
     if (!result || routePoints.length < 2) {
       setAmbulanceProgress(0);
@@ -211,7 +219,7 @@ export function SimMapPreview({ map, scenario, result }: SimMapPreviewProps) {
     };
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
-  }, [result, routePoints, replayNonce]);
+  }, [result, routePoints, replayNonce, ambulanceTrigger]);
 
   // Hover handlers
   const handleHover: HoverHandler = useCallback((info: TooltipInfo, e: MouseEvent) => {
@@ -243,6 +251,7 @@ export function SimMapPreview({ map, scenario, result }: SimMapPreviewProps) {
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    setIsDragging(true);
     dragRef.current = {
       active: true,
       startX: e.clientX,
@@ -262,6 +271,7 @@ export function SimMapPreview({ map, scenario, result }: SimMapPreviewProps) {
 
   const handlePointerUp = () => {
     dragRef.current.active = false;
+    setIsDragging(false);
   };
 
   // Compute centers of the 4 interior city blocks framed by the 3x3 grid
@@ -308,7 +318,7 @@ export function SimMapPreview({ map, scenario, result }: SimMapPreviewProps) {
           handleLeave();
         }}
         className="city-grid-bg relative overflow-hidden rounded-xl border border-slate-800/90 bg-[radial-gradient(ellipse_at_50%_40%,#0f1d32_0%,#060b14_78%)] select-none"
-        style={{ cursor: dragRef.current.active ? 'grabbing' : 'grab' }}
+        style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
       >
         {/* Top-left floating camera & simulation status chip */}
         <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2">

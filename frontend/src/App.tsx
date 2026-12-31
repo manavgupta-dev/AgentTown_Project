@@ -37,19 +37,19 @@ export function App() {
   const headerLabel =
     activeView === 'crisis-simulator'
       ? apiState === 'connected'
-        ? 'API Connected'
+        ? 'Connected'
         : apiState === 'connecting'
-          ? 'Checking API…'
+          ? 'Connecting…'
           : apiState === 'error'
-            ? 'API Error'
-            : 'API Offline'
+            ? 'Backend Offline'
+            : 'Offline'
       : wsStatus === 'connected'
-        ? 'WS Live (2s)'
+        ? 'Live (2s updates)'
         : wsStatus === 'connecting'
-          ? 'Connecting WS…'
+          ? 'Connecting…'
           : wsStatus === 'error'
-            ? 'WS Error'
-            : 'WS Disconnected';
+            ? 'Stream Error'
+            : 'Disconnected';
 
   return (
     <div className="flex min-h-screen bg-[#070b12] text-slate-100">

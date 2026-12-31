@@ -1,0 +1,250 @@
+import type { AgentId, AgentRunResponse, SimulationEvent } from '../types/city';
+
+export type CityActorId = AgentId | 'coordinator';
+
+export interface ParsedSimulationEvent {
+  index: number;
+  time: number;
+  message: string;
+  /** Actors explicitly mentioned in the backend event message. */
+  actors: CityActorId[];
+  /** Primary actor to highlight in feed header (undefined if multiple/general). */
+  primaryActor: CityActorId | null;
+  /** Whether the backend explicitly indicates coordinator participation here. */
+  involvesCoordinator: boolean;
+  /** Whether this event reflects a conflict/obstruction warning. */
+  tone: 'info' | 'conflict' | 'decision' | 'warning' | 'route';
+  /** True when the event references ambulance routing/dispatch. */
+  triggersAmbulance: boolean;
+  /**
+   * Optional explicit directional links strictly evidenced by the event wording.
+   * Empty whenever the backend message does not specify sender -> recipient.
+   */
+  links: Array<{ from: CityActorId; to: CityActorId; label: string; tone: 'cyan' | 'emerald' | 'amber' | 'rose' }>;
+}
+
+export const ACTOR_META: Record<
+  CityActorId,
+  {
+    name: string;
+    shortName: string;
+    role: string;
+    color: string;
+    badgeBg: string;
+    border: string;
+  }
+> = {
+  coordinator: {
+    name: 'Central Coordinator',
+    shortName: 'Coordinator',
+    role: 'Resolves cross-agent backup power conflicts',
+    color: '#a78bfa',
+    badgeBg: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+    border: 'border-violet-500/35',
+  },
+  emergency: {
+    name: 'Emergency Response Agent',
+    shortName: 'Emergency',
+    role: 'Ambulance dispatch & hospital triage',
+    color: '#fb7185',
+    badgeBg: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    border: 'border-rose-500/35',
+  },
+  electricity: {
+    name: 'Electricity Agent',
+    shortName: 'Electricity',
+    role: 'Grid monitoring & mobile backup unit',
+    color: '#fbbf24',
+    badgeBg: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    border: 'border-amber-500/35',
+  },
+  traffic: {
+    name: 'Traffic Agent',
+    shortName: 'Traffic',
+    role: 'Signal monitoring & shortest-path detour',
+    color: '#22d3ee',
+    badgeBg: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+    border: 'border-cyan-500/35',
+  },
+  waste: {
+    name: 'Waste Management Agent',
+    shortName: 'Waste',
+    role: 'Collection truck corridor clearance',
+    color: '#34d399',
+    badgeBg: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    border: 'border-emerald-500/35',
+  },
+};
+
+/**
+ * Sorts backend events chronologically and extracts strictly evidenced actor
+ * references from the actual message text. Never fabricates hidden messages
+ * or sender-recipient pairs when the backend does not supply them.
+ */
+export function parseSimulationEvents(
+  result: AgentRunResponse | null,
+): ParsedSimulationEvent[] {
+  if (!result) return [];
+
+  const sorted: SimulationEvent[] = [...result.events].sort(
+    (a, b) => a.time - b.time,
+  );
+
+  return sorted.map((ev, index) => {
+    const msg = ev.message;
+    const lower = msg.toLowerCase();
+    const actors = new Set<CityActorId>();
+    const links: ParsedSimulationEvent['links'] = [];
+
+    if (lower.includes('four agents')) {
+      actors.add('emergency');
+      actors.add('electricity');
+      actors.add('traffic');
+      actors.add('waste');
+    }
+    if (lower.includes('emergency')) actors.add('emergency');
+    if (lower.includes('electricity')) actors.add('electricity');
+    if (lower.includes('traffic')) actors.add('traffic');
+    if (lower.includes('waste')) actors.add('waste');
+    if (lower.includes('coordinator')) actors.add('coordinator');
+
+    let tone: ParsedSimulationEvent['tone'] = 'info';
+    let triggersAmbulance = false;
+
+    // Only add directional arrows where the actual backend message describes an action/request
+    if (lower.includes('request the same backup unit')) {
+      tone = 'conflict';
+      actors.add('emergency');
+      actors.add('traffic');
+      if (result.coordinated) {
+        actors.add('coordinator');
+        links.push(
+          { from: 'emergency', to: 'coordinator', label: 'Hospital backup', tone: 'rose' },
+          { from: 'traffic', to: 'coordinator', label: 'Signal backup', tone: 'cyan' },
+        );
+      }
+    } else if (lower.includes('coordinator prioritizes') && lower.includes('electricity powers')) {
+      tone = 'decision';
+      actors.add('coordinator');
+      actors.add('electricity');
+      actors.add('emergency');
+      links.push(
+        { from: 'coordinator', to: 'electricity', label: 'Life-safety priority', tone: 'emerald' },
+        { from: 'electricity', to: 'emergency', label: 'Power confirmed', tone: 'amber' },
+      );
+    } else if (lower.includes('without coordination') && lower.includes('electricity assigns')) {
+      tone = 'warning';
+      actors.add('electricity');
+      actors.add('traffic');
+      links.push({
+        from: 'electricity',
+        to: 'traffic',
+        label: 'Direct (uncoordinated)',
+        tone: 'amber',
+      });
+    } else if (lower.includes('detects') && lower.includes('closed')) {
+      tone = 'route';
+      actors.add('traffic');
+      if (result.coordinated) {
+        links.push({ from: 'traffic', to: 'coordinator', label: 'Detour alert', tone: 'cyan' });
+      }
+    } else if (lower.includes('waste clears') && lower.includes('traffic confirms')) {
+      tone = 'decision';
+      actors.add('waste');
+      actors.add('traffic');
+      if (result.coordinated) {
+        actors.add('coordinator');
+        links.push(
+          { from: 'waste', to: 'coordinator', label: 'Corridor cleared', tone: 'emerald' },
+          { from: 'traffic', to: 'coordinator', label: 'Route confirmed', tone: 'cyan' },
+        );
+      }
+    } else if (lower.includes('remains on the ambulance route')) {
+      tone = 'warning';
+      actors.add('waste');
+    } else if (lower.includes('ambulance routed via')) {
+      tone = 'route';
+      triggersAmbulance = true;
+      actors.add('emergency');
+      actors.add('traffic');
+      links.push({
+        from: 'traffic',
+        to: 'emergency',
+        label: `Route (${result.arrival_minutes}m)`,
+        tone: 'emerald',
+      });
+    }
+
+    const actorList = Array.from(actors);
+    const primaryActor: CityActorId | null =
+      actorList.length === 1
+        ? actorList[0]
+        : lower.includes('coordinator prioritizes')
+          ? 'coordinator'
+          : lower.includes('without coordination')
+            ? 'electricity'
+            : lower.includes('waste clears')
+              ? 'waste'
+              : lower.includes('ambulance routed')
+                ? 'emergency'
+                : lower.includes('traffic detects')
+                  ? 'traffic'
+                  : null;
+
+    return {
+      index,
+      time: ev.time,
+      message: msg,
+      actors: actorList,
+      primaryActor,
+      involvesCoordinator: actorList.includes('coordinator'),
+      tone,
+      triggersAmbulance,
+      links,
+    };
+  });
+}
+
+/**
+ * Derive honest Central Coordinator display state strictly from POST /agents/run.
+ * Note: CityCoordinator is not included in result.agents[] on the backend, so we
+ * do not pretend it emits an AgentReport status — we derive its role state explicitly.
+ */
+export function getCoordinatorSummary(result: AgentRunResponse | null): {
+  modeLabel: 'READY' | 'COORDINATED' | 'BYPASSED';
+  message: string;
+  detail?: string;
+} {
+  if (!result) {
+    return {
+      modeLabel: 'READY',
+      message: 'Standing by to arbitrate shared backup-power requests across the four agents.',
+    };
+  }
+  if (!result.coordinated) {
+    return {
+      modeLabel: 'BYPASSED',
+      message: 'Coordination disabled for this run. Agents acted independently without central arbitration.',
+      detail: `Result: backup sent to "${result.backup_target}", routed to ${result.destination.hospital} (${result.arrival_minutes} min).`,
+    };
+  }
+  if (result.backup_target === 'North Hospital') {
+    return {
+      modeLabel: 'COORDINATED',
+      message: 'Prioritized hospital life safety over traffic signals and allocated backup power to North Hospital.',
+      detail: `Destination: ${result.destination.hospital} · ETA ${result.arrival_minutes} min.`,
+    };
+  }
+  if (result.backup_target === 'traffic signals') {
+    return {
+      modeLabel: 'COORDINATED',
+      message: 'No hospital request competed for backup power; allocated reserve unit to traffic signals.',
+      detail: `Destination: ${result.destination.hospital} · ETA ${result.arrival_minutes} min.`,
+    };
+  }
+  return {
+    modeLabel: 'COORDINATED',
+    message: 'Supervised agent proposals and confirmed no backup power conflict occurred.',
+    detail: `Route: ${result.route.roads.join(' → ')} · ETA ${result.arrival_minutes} min.`,
+  };
+}

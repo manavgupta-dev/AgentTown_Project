@@ -11,16 +11,15 @@ interface HeaderProps {
   refreshing?: boolean;
 }
 
-const VIEW_META: Record<ViewId, { title: string; subtitle: string; modelTag: string }> = {
+const VIEW_META: Record<ViewId, { title: string; subtitle: string; badge?: string }> = {
   'crisis-simulator': {
-    title: 'AI Crisis Simulator',
-    subtitle: 'Multi-agent negotiation, emergency dispatch & route planning',
-    modelTag: '9-Junction City Model',
+    title: 'AgentTown - AI Smart City',
+    subtitle: 'Watch AI agents work together to manage a city during emergencies.',
   },
   'live-monitor': {
     title: 'Live City Monitor',
-    subtitle: 'Real-time WebSocket stream, road closures, traffic & power controls',
-    modelTag: '4-Junction Legacy Model',
+    subtitle: 'Real-time road traffic and electricity levels from the city grid.',
+    badge: '4-Junction Grid',
   },
 };
 
@@ -50,9 +49,11 @@ export function Header({
             <h1 className="truncate text-base font-bold tracking-tight text-white sm:text-lg">
               {meta.title}
             </h1>
-            <span className="hidden rounded-full border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-cyan-300 sm:inline-flex">
-              {meta.modelTag}
-            </span>
+            {meta.badge && (
+              <span className="hidden rounded-full border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-cyan-300 sm:inline-flex">
+                {meta.badge}
+              </span>
+            )}
           </div>
           <p className="hidden truncate text-xs text-slate-400 sm:block">
             {meta.subtitle}
