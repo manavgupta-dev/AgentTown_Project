@@ -6,6 +6,7 @@ export type MissionPhase =
   | 'to_patient'
   | 'pickup'
   | 'to_hospital'
+  | 'entering_hospital'
   | 'arrived';
 
 export const MISSION_PLAYBACK_MS = 6400;
@@ -13,9 +14,10 @@ export const MISSION_PLAYBACK_MS = 6400;
 export const MISSION_PHASE_LABEL: Record<MissionPhase, string> = {
   idle: 'Ready',
   dispatched: 'Ambulance Dispatched',
-  to_patient: 'Travelling to Patient',
-  pickup: 'Patient Picked Up',
-  to_hospital: 'Travelling to Hospital',
+  to_patient: 'Responding to Patient',
+  pickup: 'Patient Pickup in Progress',
+  to_hospital: 'Transporting Patient',
+  entering_hospital: 'Entering Hospital',
   arrived: 'Patient Arrived',
 };
 
@@ -23,6 +25,7 @@ export const MISSION_PHASE_LABEL: Record<MissionPhase, string> = {
 const DISPATCH_END = 0.05;
 const STAGE1_END = 0.44;
 const PICKUP_END = 0.58;
+const HOSPITAL_APPROACH_END = 0.9;
 
 export interface RouteSegmentSample {
   /** Which leg the vehicle is currently on (or parked after arrival). */
@@ -174,8 +177,10 @@ export function useMissionPlayback(params: {
         setPhaseSafe('to_patient');
       } else if (p < PICKUP_END) {
         setPhaseSafe('pickup');
-      } else if (p < 1) {
+      } else if (p < HOSPITAL_APPROACH_END) {
         setPhaseSafe('to_hospital');
+      } else if (p < 1) {
+        setPhaseSafe('entering_hospital');
       } else {
         completedKeyRef.current = missionKey;
         setPhaseSafe('arrived');

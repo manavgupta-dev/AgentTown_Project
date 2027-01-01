@@ -44,6 +44,7 @@ import type {
   AgentId,
   AgentMapResponse,
   AgentRunResponse,
+  CityProfileId,
   ConnectionState,
   CrisisScenario,
   EmergencyDistrict,
@@ -51,6 +52,7 @@ import type {
 
 interface CrisisSimulatorViewProps {
   onConnectionChange: (state: ConnectionState) => void;
+  onCityMetaChange?: (subtitle: string) => void;
   refreshToken: number;
 }
 
@@ -93,14 +95,30 @@ const SCENARIO_OPTIONS: Array<{
   },
 ];
 
-const EMERGENCY_LOCATION_OPTIONS: Array<{
-  value: EmergencyDistrict;
+const EMERGENCY_LOCATION_LABELS: Record<EmergencyDistrict, string> = {
+  north: 'North District',
+  west: 'West District',
+  central: 'Central District',
+  east: 'East District',
+  south: 'South District',
+};
+
+const EMERGENCY_LOCATION_SHORT: Record<EmergencyDistrict, string> = {
+  north: 'North',
+  west: 'West',
+  central: 'Central',
+  east: 'East',
+  south: 'South',
+};
+
+const CITY_PROFILE_OPTIONS: Array<{
+  id: CityProfileId;
   label: string;
   shortLabel: string;
+  badge: string;
 }> = [
-  { value: 'north', label: 'North District', shortLabel: 'North' },
-  { value: 'central', label: 'Central District', shortLabel: 'Central' },
-  { value: 'south', label: 'South District', shortLabel: 'South' },
+  { id: 'classic', label: 'Classic City', shortLabel: 'Classic City', badge: '9J' },
+  { id: 'expanded', label: 'Expanded City', shortLabel: 'Expanded City', badge: '25J' },
 ];
 
 const SIMPLE_AGENT_INFO: Record<
@@ -152,16 +170,22 @@ function getScenarioLabel(value: CrisisScenario): string {
 }
 
 function getLocationLabel(value: EmergencyDistrict): string {
-  return EMERGENCY_LOCATION_OPTIONS.find((l) => l.value === value)?.label ?? value;
+  return EMERGENCY_LOCATION_LABELS[value] ?? value;
+}
+
+function getProfileShortLabel(profile: CityProfileId): string {
+  return profile === 'expanded' ? 'Expanded' : 'Classic';
 }
 
 function makeHistoryEntry(
   response: AgentRunResponse,
   idSuffix: string,
+  fallbackProfile: CityProfileId,
 ): RunHistoryEntry {
   const loc = response.emergency?.label ? ` · ${response.emergency.label}` : '';
   return {
     id: `${Date.now()}-${idSuffix}-${Math.random().toString(36).slice(2, 6)}`,
+    profileLabel: getProfileShortLabel(response.profile ?? fallbackProfile),
     scenarioLabel: `${getScenarioLabel(response.crisis)}${loc}`,
     coordinated: response.coordinated,
     arrivalMinutes: response.arrival_minutes,
@@ -173,8 +197,10 @@ function makeHistoryEntry(
 
 export function CrisisSimulatorView({
   onConnectionChange,
+  onCityMetaChange,
   refreshToken,
 }: CrisisSimulatorViewProps) {
+  const [cityProfile, setCityProfile] = useState<CityProfileId>('classic');
   const [cityMap, setCityMap] = useState<AgentMapResponse | null>(null);
   const [mapLoading, setMapLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -192,6 +218,7 @@ export function CrisisSimulatorView({
   const [missionId, setMissionId] = useState(0);
   const [missionPhase, setMissionPhase] = useState<MissionPhase>('idle');
   const requestSeqRef = useRef(0);
+  const mapReqSeqRef = useRef(0);
 
   // Compare Results state (never modifies missionId or displayed city animation!)
   const [comparing, setComparing] = useState(false);
@@ -215,29 +242,45 @@ export function CrisisSimulatorView({
   );
   const coordinatorSummary = useMemo(() => getCoordinatorSummary(result), [result]);
 
-  const fetchMap = useCallback(async () => {
-    setMapLoading(true);
-    setMapError(null);
-    onConnectionChange('connecting');
-    try {
-      const data = await agentApi.getMap();
-      setCityMap(data);
-      onConnectionChange('connected');
-    } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.detail
-          : 'Could not load the city map from the backend.';
-      setMapError(msg);
-      onConnectionChange('error');
-    } finally {
-      setMapLoading(false);
-    }
-  }, [onConnectionChange]);
+  const fetchMap = useCallback(
+    async (profile: CityProfileId) => {
+      const myMapSeq = ++mapReqSeqRef.current;
+      setMapLoading(true);
+      setMapError(null);
+      onConnectionChange('connecting');
+      try {
+        const data = await agentApi.getMap(profile);
+        if (myMapSeq !== mapReqSeqRef.current) return;
+        setCityMap(data);
+        onCityMetaChange?.(`${data.junctions.length}-junction map`);
+        setEmergencyDistrict((prev) => {
+          const valid = data.emergency_locations?.some(
+            (loc) => loc.district === prev,
+          );
+          if (valid) return prev;
+          return data.default_emergency_district ?? 'central';
+        });
+        onConnectionChange('connected');
+      } catch (err) {
+        if (myMapSeq !== mapReqSeqRef.current) return;
+        const msg =
+          err instanceof ApiError
+            ? err.detail
+            : 'Could not load the city map from the backend.';
+        setMapError(msg);
+        onConnectionChange('error');
+      } finally {
+        if (myMapSeq === mapReqSeqRef.current) {
+          setMapLoading(false);
+        }
+      }
+    },
+    [onConnectionChange, onCityMetaChange],
+  );
 
   useEffect(() => {
-    void fetchMap();
-  }, [fetchMap, refreshToken]);
+    void fetchMap(cityProfile);
+  }, [fetchMap, cityProfile, refreshToken]);
 
   // Event feed replay timer — decoupled from ambulance animation so it NEVER triggers a 2nd journey!
   useEffect(() => {
@@ -258,23 +301,41 @@ export function CrisisSimulatorView({
     setHistory((prev) => [...entries, ...prev].slice(0, MAX_HISTORY_ITEMS));
   };
 
+  const handleProfileChange = (nextProfile: CityProfileId) => {
+    if (nextProfile === cityProfile || running || comparing) return;
+    // Cancel any stale simulation/comparison callbacks and reset active mission cleanly
+    requestSeqRef.current += 1;
+    setResult(null);
+    setComparison(null);
+    setRunError(null);
+    setCompareError(null);
+    setMissionId(0);
+    setMissionPhase('idle');
+    setActiveStepIndex(0);
+    setIsPlayingEvents(false);
+    setSelectedActor('all');
+    setCityProfile(nextProfile);
+  };
+
   const handleRun = async () => {
-    if (running || comparing) return;
+    if (running || comparing || !cityMap) return;
     const mySeq = ++requestSeqRef.current;
+    const targetProfile = cityProfile;
     setRunning(true);
     setRunError(null);
     setIsPlayingEvents(false);
     try {
       const response = await agentApi.runSimulation({
+        profile: targetProfile,
         crisis: scenario,
         coordinated: teamwork,
         emergency_location: emergencyDistrict,
       });
-      // Ignore stale response if Reset or a newer mission occurred
+      // Ignore stale response if Reset, profile switch, or a newer mission occurred
       if (mySeq !== requestSeqRef.current) return;
 
       setResult(response);
-      appendHistory([makeHistoryEntry(response, 'single')]);
+      appendHistory([makeHistoryEntry(response, 'single', targetProfile)]);
       setActiveStepIndex(0);
       setSelectedActor('all');
       setIsPlayingEvents(response.events.length > 1);
@@ -297,7 +358,9 @@ export function CrisisSimulatorView({
   };
 
   const handleCompare = async () => {
-    if (comparing || running) return;
+    if (comparing || running || !cityMap) return;
+    const mySeq = ++requestSeqRef.current;
+    const targetProfile = cityProfile;
     const targetScenario = scenario;
     const targetLocation = emergencyDistrict;
 
@@ -306,17 +369,21 @@ export function CrisisSimulatorView({
     try {
       const [independent, coord] = await Promise.all([
         agentApi.runSimulation({
+          profile: targetProfile,
           crisis: targetScenario,
           coordinated: false,
           emergency_location: targetLocation,
         }),
         agentApi.runSimulation({
+          profile: targetProfile,
           crisis: targetScenario,
           coordinated: true,
           emergency_location: targetLocation,
         }),
       ]);
+      if (mySeq !== requestSeqRef.current) return;
       setComparison({
+        profileLabel: getProfileShortLabel(targetProfile),
         scenario: targetScenario,
         scenarioLabel: getScenarioLabel(targetScenario),
         emergencyLabel: getLocationLabel(targetLocation),
@@ -324,11 +391,12 @@ export function CrisisSimulatorView({
         coordinated: coord,
       });
       appendHistory([
-        makeHistoryEntry(coord, 'cmp-on'),
-        makeHistoryEntry(independent, 'cmp-off'),
+        makeHistoryEntry(coord, 'cmp-on', targetProfile),
+        makeHistoryEntry(independent, 'cmp-off', targetProfile),
       ]);
       onConnectionChange('connected');
     } catch (err) {
+      if (mySeq !== requestSeqRef.current) return;
       const msg =
         err instanceof ApiError
           ? err.detail
@@ -336,7 +404,9 @@ export function CrisisSimulatorView({
       setCompareError(msg);
       onConnectionChange('error');
     } finally {
-      setComparing(false);
+      if (mySeq === requestSeqRef.current) {
+        setComparing(false);
+      }
     }
   };
 
@@ -439,7 +509,24 @@ export function CrisisSimulatorView({
     };
   };
 
-  const busy = running || comparing;
+  const availableLocations = useMemo<
+    Array<{ value: EmergencyDistrict; label: string; shortLabel: string }>
+  >(() => {
+    if (cityMap?.emergency_locations && cityMap.emergency_locations.length > 0) {
+      return cityMap.emergency_locations.map((loc) => ({
+        value: loc.district,
+        label: loc.label,
+        shortLabel: EMERGENCY_LOCATION_SHORT[loc.district] ?? loc.label,
+      }));
+    }
+    return [
+      { value: 'north', label: 'North District', shortLabel: 'North' },
+      { value: 'central', label: 'Central District', shortLabel: 'Central' },
+      { value: 'south', label: 'South District', shortLabel: 'South' },
+    ];
+  }, [cityMap]);
+
+  const busy = running || comparing || mapLoading;
 
   const breakdownLine =
     result &&
@@ -456,13 +543,46 @@ export function CrisisSimulatorView({
       transition={{ duration: 0.2 }}
       className="space-y-3"
     >
-      {/* Mode Bar */}
+      {/* Mode Bar + City Profile Selector */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-slate-400">
-          {uiMode === 'simple'
-            ? 'Pick an emergency location and crisis on the right, then start the mission.'
-            : 'Technical view: road/junction IDs, negotiation network, event replay, and run history.'}
-        </p>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-[#0a1220] p-0.5"
+            role="group"
+            aria-label="City profile selector"
+          >
+            {CITY_PROFILE_OPTIONS.map((prof) => {
+              const active = cityProfile === prof.id;
+              return (
+                <button
+                  key={prof.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleProfileChange(prof.id)}
+                  aria-pressed={active}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60',
+                    active
+                      ? prof.id === 'expanded'
+                        ? 'bg-cyan-500/20 text-cyan-200'
+                        : 'bg-emerald-500/20 text-emerald-200'
+                      : 'text-slate-400 hover:text-slate-200',
+                  )}
+                >
+                  {prof.shortLabel}
+                  <span className="rounded bg-slate-900/70 px-1 py-0.5 font-mono text-[9px] text-slate-400">
+                    {prof.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="hidden text-xs text-slate-400 xl:block">
+            {uiMode === 'simple'
+              ? 'Pick an emergency location and crisis on the right, then start the mission.'
+              : 'Technical view: road/junction IDs, negotiation network, event replay, and run history.'}
+          </p>
+        </div>
         <div
           className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-[#0a1220] p-0.5"
           role="group"
@@ -502,7 +622,7 @@ export function CrisisSimulatorView({
         <ErrorBanner
           title="Could not load city map"
           message={mapError}
-          onRetry={() => void fetchMap()}
+          onRetry={() => void fetchMap(cityProfile)}
         />
       )}
       {runError && (
@@ -536,8 +656,8 @@ export function CrisisSimulatorView({
           </p>
           <p className="truncate text-[11px] text-slate-500">
             {result
-              ? `Station → ${result.emergency?.label ?? 'Patient'}`
-              : 'Waiting for run'}
+              ? `${result.station?.junction ?? cityMap?.ambulance_base ?? 'A1'} → ${result.emergency?.label ?? 'Patient'}`
+              : 'Pending run (preview mode)'}
           </p>
         </div>
 
@@ -571,7 +691,7 @@ export function CrisisSimulatorView({
               ? uiMode === 'advanced'
                 ? `Junction ${result.destination.junction}`
                 : 'Powered & reachable'
-              : 'Waiting for run'}
+              : 'Pending evaluation'}
           </p>
         </div>
 
@@ -592,7 +712,7 @@ export function CrisisSimulatorView({
                 : result.coordinated
                   ? 'Allocated by coordinator'
                   : 'Allocated independently'
-              : 'Waiting for run'}
+              : 'Pending evaluation'}
           </p>
         </div>
       </section>
@@ -628,32 +748,79 @@ export function CrisisSimulatorView({
         {/* Right-Side Crisis Control Panel */}
         <aside className="glass-panel flex flex-col justify-between rounded-2xl p-3.5 xl:col-span-3">
           <div className="space-y-3">
-            {/* Compact Emergency Location Selector */}
+            {/* Balanced Emergency Location Selector (3 for Classic, centered 3+2 for Expanded) */}
             <div>
               <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Emergency Location
               </p>
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900/70 p-1">
-                {EMERGENCY_LOCATION_OPTIONS.map((loc) => {
-                  const selected = emergencyDistrict === loc.value;
-                  return (
-                    <button
-                      key={loc.value}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleLocationChange(loc.value)}
-                      className={cn(
-                        'rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60',
-                        selected
-                          ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/45'
-                          : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100',
-                      )}
-                    >
-                      {loc.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
+              {availableLocations.length === 5 ? (
+                <div className="space-y-1 rounded-xl bg-slate-900/70 p-1">
+                  <div className="grid grid-cols-3 gap-1">
+                    {availableLocations.slice(0, 3).map((loc) => {
+                      const selected = emergencyDistrict === loc.value;
+                      return (
+                        <button
+                          key={loc.value}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleLocationChange(loc.value)}
+                          className={cn(
+                            'rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60',
+                            selected
+                              ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/45'
+                              : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100',
+                          )}
+                        >
+                          {loc.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mx-auto grid w-[68%] grid-cols-2 gap-1">
+                    {availableLocations.slice(3, 5).map((loc) => {
+                      const selected = emergencyDistrict === loc.value;
+                      return (
+                        <button
+                          key={loc.value}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleLocationChange(loc.value)}
+                          className={cn(
+                            'rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60',
+                            selected
+                              ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/45'
+                              : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100',
+                          )}
+                        >
+                          {loc.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900/70 p-1">
+                  {availableLocations.map((loc) => {
+                    const selected = emergencyDistrict === loc.value;
+                    return (
+                      <button
+                        key={loc.value}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleLocationChange(loc.value)}
+                        className={cn(
+                          'rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60',
+                          selected
+                            ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/45'
+                            : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100',
+                        )}
+                      >
+                        {loc.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Crisis Conditions */}
@@ -665,6 +832,21 @@ export function CrisisSimulatorView({
                 {SCENARIO_OPTIONS.map((opt) => {
                   const Icon = opt.icon;
                   const selected = scenario === opt.value;
+                  const isExp = cityProfile === 'expanded';
+                  const dynamicDesc =
+                    opt.value === 'closure'
+                      ? isExp
+                        ? '2 roads blocked (R6, R10)'
+                        : 'Road R1 blocked'
+                      : opt.value === 'blackout'
+                        ? isExp
+                          ? 'North Substation (A4) outage'
+                          : 'North District outage'
+                        : opt.value === 'both'
+                          ? isExp
+                            ? 'Substation outage + R6, R10 blocked'
+                            : 'Power outage + R1 blocked'
+                          : opt.desc;
                   return (
                     <button
                       key={opt.value}
@@ -683,7 +865,7 @@ export function CrisisSimulatorView({
                         <p className="text-[12px] font-semibold leading-tight">
                           {opt.label}
                         </p>
-                        <p className="text-[10px] text-slate-400">{opt.desc}</p>
+                        <p className="text-[10px] text-slate-400">{dynamicDesc}</p>
                       </div>
                     </button>
                   );

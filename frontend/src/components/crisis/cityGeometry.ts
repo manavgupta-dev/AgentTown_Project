@@ -13,6 +13,7 @@ export interface GridCoord {
 export interface IsoLayout {
   width: number;
   height: number;
+  viewBox: string;
   tileW: number;
   tileH: number;
   junctionPoints: Record<string, Point2D>;
@@ -31,7 +32,7 @@ const TILE_H = 74;
 
 /**
  * Projects backend junction coordinates (from GET /agents/map) into a 2:1 isometric grid.
- * Preserves exact backend junction IDs and relative grid topology without hardcoding nodes.
+ * Preserves exact V1 geometry for Classic City (3x3) and scales smoothly for Expanded City (5x5).
  */
 export function buildIsoLayout(map: AgentMapResponse): IsoLayout {
   const uniqueX = Array.from(new Set(map.junctions.map((j: SimJunction) => j.x))).sort(
@@ -41,9 +42,18 @@ export function buildIsoLayout(map: AgentMapResponse): IsoLayout {
     (a, b) => a - b,
   );
 
+  const isExpanded = uniqueX.length > 3 || uniqueY.length > 3;
+  const width = isExpanded ? 1040 : MAP_WIDTH;
+  const height = isExpanded ? 660 : MAP_HEIGHT;
+  const originX = isExpanded ? 520 : ORIGIN_X;
+  const originY = isExpanded ? 136 : ORIGIN_Y;
+  const tileW = isExpanded ? 102 : TILE_W;
+  const tileH = isExpanded ? 51 : TILE_H;
+  const viewBox = isExpanded ? '-58 18 1156 654' : '12 36 836 508';
+
   const toIso = (col: number, row: number): Point2D => ({
-    x: ORIGIN_X + (col - row) * TILE_W,
-    y: ORIGIN_Y + (col + row) * TILE_H,
+    x: originX + (col - row) * tileW,
+    y: originY + (col + row) * tileH,
   });
 
   const junctionPoints: Record<string, Point2D> = {};
@@ -57,10 +67,11 @@ export function buildIsoLayout(map: AgentMapResponse): IsoLayout {
   }
 
   return {
-    width: MAP_WIDTH,
-    height: MAP_HEIGHT,
-    tileW: TILE_W,
-    tileH: TILE_H,
+    width,
+    height,
+    viewBox,
+    tileW,
+    tileH,
     junctionPoints,
     junctionGrid,
     cols: uniqueX.length,
@@ -139,25 +150,33 @@ export function isoFaceWindows(
   return windows;
 }
 
-/** Sample position and heading angle along a polyline for t in [0, 1]. */
+/** Sample position and heading angle along a polyline for t in [0, 1].
+ *  Safely skips consecutive zero-length segments so orientation never snaps. */
 export function samplePolyline(
   points: Point2D[],
   t: number,
 ): { x: number; y: number; angleDeg: number } {
-  if (points.length === 0) return { x: 0, y: 0, angleDeg: 0 };
-  if (points.length === 1) return { x: points[0].x, y: points[0].y, angleDeg: 0 };
+  const clean: Point2D[] = [];
+  for (const pt of points) {
+    const prev = clean[clean.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1e-4) {
+      clean.push(pt);
+    }
+  }
+  if (clean.length === 0) return { x: 0, y: 0, angleDeg: 0 };
+  if (clean.length === 1) return { x: clean[0].x, y: clean[0].y, angleDeg: 0 };
 
   const clamped = Math.max(0, Math.min(1, t));
   const segLengths: number[] = [];
   let total = 0;
-  for (let i = 0; i < points.length - 1; i++) {
-    const dx = points[i + 1].x - points[i].x;
-    const dy = points[i + 1].y - points[i].y;
+  for (let i = 0; i < clean.length - 1; i++) {
+    const dx = clean[i + 1].x - clean[i].x;
+    const dy = clean[i + 1].y - clean[i].y;
     const len = Math.hypot(dx, dy);
     segLengths.push(len);
     total += len;
   }
-  if (total === 0) return { x: points[0].x, y: points[0].y, angleDeg: 0 };
+  if (total === 0) return { x: clean[0].x, y: clean[0].y, angleDeg: 0 };
 
   const targetDist = clamped * total;
   let acc = 0;
@@ -165,8 +184,8 @@ export function samplePolyline(
     const segLen = segLengths[i];
     if (targetDist <= acc + segLen || i === segLengths.length - 1) {
       const localT = segLen > 0 ? (targetDist - acc) / segLen : 0;
-      const a = points[i];
-      const b = points[i + 1];
+      const a = clean[i];
+      const b = clean[i + 1];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       return {
@@ -177,8 +196,13 @@ export function samplePolyline(
     }
     acc += segLen;
   }
-  const last = points[points.length - 1];
-  return { x: last.x, y: last.y, angleDeg: 0 };
+  const last = clean[clean.length - 1];
+  const prev = clean[clean.length - 2];
+  return {
+    x: last.x,
+    y: last.y,
+    angleDeg: (Math.atan2(last.y - prev.y, last.x - prev.x) * 180) / Math.PI,
+  };
 }
 
 /** Deterministic pseudo-random helper for consistent window illumination patterns. */

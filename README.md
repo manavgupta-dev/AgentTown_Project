@@ -6,6 +6,45 @@ AgentTown is a simulated mini city where four rule-based Python agents — **Eme
 
 ---
 
+## Modern City Profiles (`classic` & `expanded`)
+
+AgentTown 2.0 supports two explicitly separated modern city profiles via `profile` (default: **`"classic"`**). Neither shares state with the legacy 4-junction Live City Monitor (`city_data.py`).
+
+| Profile | Model ID | Junctions | Roads | Districts | Hospitals | Ambulance Stations | Fire Stations *(future agent)* | Power Substations | Waste Facilities | Traffic Signals |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **`classic`** *(default)* | `9-junction-agent-simulator` | 9 (`A1`–`C3`) | 12 (`R1`–`R12`) | 3 (`north`, `central`, `south`) | 2 (`A3`, `C3`) | 1 (`A1`) | 0 | 1 | 0 *(conflict road `R10`)* | 5 |
+| **`expanded`** | `25-junction-expanded-simulator` | 25 (`A1`–`E5`) | 40 (`R1`–`R40`) | 5 (`north`, `west`, `central`, `east`, `south`) | 3 (`A5`, `C4`, `E2`) | 2 (`A1`, `E5`) | 2 (`B1`, `D5`) | 2 (`A4`, `D2`) | 2 (`B2`, `D4`) | 16 |
+
+### Operational vs. Prepared Infrastructure (Expanded City)
+- **Operational today:** 3 hospitals (`North Medical Center` `A5`, `Central General Hospital` `C4`, `South Community Hospital` `E2`), 2 ambulance stations (`North-West EMS Station` `A1`, `South-East EMS Station` `E5`), 16 signalized intersections, North Substation blackout impact (`A4` → affects `A5`), road closures (`R6`, `R10`), and waste conflict corridors (`R26`, `R15`).
+- **Prepared infrastructure only (not yet dispatched):** `West Fire Station` (`B1`) and `East Fire Station` (`D5`), marked `operational_status: "standby_future_agent"` and `dispatch_implemented: false`.
+
+### Expanded City Policies
+- **Ambulance station selection (deterministic):** Evaluates all reachable ambulance stations using Stage 1 Dijkstra travel time (including active signal delays and closed roads). Picks the lowest travel time; tie-breaker preserves station list order (`A1` before `E5`).
+- **Hospital selection (deterministic):** Evaluates all reachable powered hospitals using Stage 2 travel time; tie-breaker preserves hospital list order (`A5` → `C4` → `E2`).
+- **Blackout & backup allocation:** `North Substation` (`A4`) fails, taking `North Medical Center` (`A5`) offline unless backed up and darkening traffic signals (`+2 min/road` unless backed up). `CityCoordinator` compares `"North Medical Center"` vs `"traffic signals"` across full two-stage missions using real station + hospital Dijkstra times.
+- **Road closures (`closure` / `both`):** Closes `R6` (`B2-B3`) and `R10` (`C2-C3`).
+- **Waste corridor conflicts:** `R26` (`B2-C2`) and `R15` (`D3-D4`) add a single `+3 min` delay when Teamwork is OFF.
+- **Visualization:** Classic City supports both **Isometric** (default) and optional lazy-loaded **3D City** (`Three.js`). Expanded City uses the dedicated 25-junction **Isometric** digital twin; the 3D toggle is explicitly disabled for Expanded City during this phase.
+
+### Profile API Examples
+
+```powershell
+# Default Classic City map (backward-compatible)
+GET /agents/map
+
+# Expanded City map
+GET /agents/map?profile=expanded
+
+# Run Expanded City simulation
+POST /agents/run
+{ "profile": "expanded", "crisis": "both", "coordinated": true, "emergency_location": "east" }
+```
+
+Invalid profile IDs or emergency locations incompatible with the selected profile (e.g., `"west"` on `"classic"`) return HTTP `422`.
+
+---
+
 ## Architecture
 
 The FastAPI backend exposes **two strictly separated city models** that never share state:
@@ -110,7 +149,7 @@ Open **http://localhost:5173/** in Chrome. Vite automatically proxies API and We
 ### 3. Tests & Production Build
 
 ```powershell
-# Backend unit tests
+# Backend unit tests (Classic + Expanded profiles, contracts, legacy hardening)
 .\venv\Scripts\python.exe -m unittest -v test
 
 # Frontend TypeScript check + production build

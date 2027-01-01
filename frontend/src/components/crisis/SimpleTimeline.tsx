@@ -135,6 +135,7 @@ function buildFiveStages(
     to_patient: 2,
     pickup: 3,
     to_hospital: 4,
+    entering_hospital: 4,
     arrived: 5,
   };
   const r = rank[phase];

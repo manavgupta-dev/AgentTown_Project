@@ -271,5 +271,180 @@ class SimulationContractTests(unittest.TestCase):
         self.assertNotIn("source_model", legacy_city)
 
 
+class ExpandedCityProfileTests(unittest.TestCase):
+    def test_classic_default_compatibility_on_map_and_run(self):
+        default_map = server.get_agent_map()
+        explicit_map = server.get_agent_map(profile="classic")
+        self.assertEqual(default_map["profile"], "classic")
+        self.assertEqual(default_map["source_model"], "9-junction-agent-simulator")
+        self.assertEqual(len(default_map["junctions"]), len(explicit_map["junctions"]))
+        self.assertEqual(len(default_map["roads"]), 12)
+
+        default_res = run_agent_simulation("normal", coordinated=True, emergency_location="central")
+        self.assertEqual(default_res["profile"], "classic")
+        self.assertEqual(default_res["station"]["junction"], "A1")
+
+    def test_expanded_graph_connectivity_and_invariants(self):
+        exp_map = server.get_agent_map(profile="expanded")
+        self.assertEqual(exp_map["profile"], "expanded")
+        self.assertEqual(exp_map["source_model"], "25-junction-expanded-simulator")
+        self.assertEqual(len(exp_map["junctions"]), 25)
+        self.assertEqual(len(exp_map["roads"]), 40)
+        self.assertEqual(len(exp_map["districts"]), 5)
+        self.assertEqual(len(exp_map["hospitals"]), 3)
+        self.assertEqual(len(exp_map["ambulance_stations"]), 2)
+        self.assertEqual(len(exp_map["fire_stations"]), 2)
+        self.assertEqual(len(exp_map["power_substations"]), 2)
+        self.assertEqual(len(exp_map["waste_facilities"]), 2)
+        self.assertEqual(len(exp_map["signal_junctions"]), 16)
+        self.assertEqual(len(exp_map["emergency_locations"]), 5)
+
+        junction_ids = [j["id"] for j in exp_map["junctions"]]
+        self.assertEqual(len(junction_ids), len(set(junction_ids)))
+        jset = set(junction_ids)
+
+        road_ids = [r["id"] for r in exp_map["roads"]]
+        self.assertEqual(len(road_ids), len(set(road_ids)))
+
+        adj: dict[str, list[str]] = {jid: [] for jid in junction_ids}
+        for road in exp_map["roads"]:
+            self.assertIn(road["start"], jset)
+            self.assertIn(road["end"], jset)
+            self.assertGreater(road["minutes"], 0)
+            adj[road["start"]].append(road["end"])
+            adj[road["end"]].append(road["start"])
+
+        # BFS connectivity from A1 must reach all 25 junctions
+        seen = {"A1"}
+        queue = ["A1"]
+        while queue:
+            cur = queue.pop(0)
+            for nxt in adj[cur]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        self.assertEqual(seen, jset)
+
+        # All 5 districts partition the 25 junctions cleanly
+        covered: list[str] = []
+        for dist in exp_map["districts"]:
+            covered.extend(dist["junctions"])
+        self.assertEqual(len(covered), 25)
+        self.assertEqual(set(covered), jset)
+
+        # Fire stations are marked infrastructure-only for future agent
+        for fs in exp_map["fire_stations"]:
+            self.assertEqual(fs["operational_status"], "standby_future_agent")
+            self.assertFalse(fs["dispatch_implemented"])
+
+        # All emergency locations and facilities sit on valid junctions
+        for loc in exp_map["emergency_locations"]:
+            self.assertIn(loc["junction"], jset)
+        for hosp in exp_map["hospitals"]:
+            self.assertIn(hosp["junction"], jset)
+        for st in exp_map["ambulance_stations"]:
+            self.assertIn(st["junction"], jset)
+
+    def test_profile_specific_validation_rejects_invalid_inputs(self):
+        with self.assertRaises(ValueError):
+            get_city_map("unknown")
+
+        with self.assertRaises(HTTPException) as ctx_map:
+            server.get_agent_map(profile="unknown")  # type: ignore[arg-type]
+        self.assertEqual(ctx_map.exception.status_code, 422)
+
+        with self.assertRaises(HTTPException) as ctx_run:
+            server.run_agents(
+                server.AgentRunRequest(
+                    profile="classic",
+                    crisis="normal",
+                    coordinated=True,
+                    emergency_location="west",
+                )
+            )
+        self.assertEqual(ctx_run.exception.status_code, 422)
+
+    def test_all_40_expanded_combinations_and_station_hospital_coverage(self):
+        stations_used: set[str] = set()
+        hospitals_used: set[str] = set()
+        for crisis in ("normal", "closure", "blackout", "both"):
+            for coordinated in (True, False):
+                for loc in ("north", "west", "central", "east", "south"):
+                    res = run_agent_simulation(
+                        crisis, coordinated, emergency_location=loc, profile_id="expanded"
+                    )
+                    self.assertEqual(res["profile"], "expanded")
+                    self.assertEqual(res["source_model"], "25-junction-expanded-simulator")
+                    self.assertEqual(
+                        res["arrival_minutes"],
+                        res["response_minutes"]
+                        + res["pickup_minutes"]
+                        + res["transport_minutes"],
+                    )
+                    stations_used.add(res["station"]["junction"])
+                    hospitals_used.add(res["destination"]["hospital"])
+
+                    # Closed roads excluded from both stages
+                    for closed in res["closed_roads"]:
+                        self.assertNotIn(closed, res["mission"]["stage1"]["roads"])
+                        self.assertNotIn(closed, res["mission"]["stage2"]["roads"])
+
+                    # Snapshot contract validates and all decision references belong to expanded graph
+                    snap = CitySnapshot.model_validate(res["snapshot"])
+                    self.assertEqual(snap.profile, "expanded")
+                    self.assertEqual(len(snap.graph.junctions), 25)
+                    self.assertEqual(len(snap.graph.roads), 40)
+                    r_ids = {r.id for r in snap.graph.roads}
+                    f_ids = {f.id for f in snap.graph.facilities}
+                    for dec in snap.decisions:
+                        for rid in dec.affected_roads:
+                            self.assertIn(rid, r_ids)
+                        for fid in dec.affected_facilities:
+                            self.assertIn(fid, f_ids)
+
+        # Deterministic selection uses both EMS stations and all 3 hospitals across scenarios
+        self.assertEqual(stations_used, {"A1", "E5"})
+        self.assertEqual(
+            hospitals_used,
+            {"North Medical Center", "Central General Hospital", "South Community Hospital"},
+        )
+
+    def test_state_isolation_and_determinism_across_profiles(self):
+        c_before = run_agent_simulation("both", True, "central", profile_id="classic")
+        e_run_1 = run_agent_simulation("both", True, "east", profile_id="expanded")
+        e_run_2 = run_agent_simulation("both", True, "east", profile_id="expanded")
+        c_after = run_agent_simulation("both", True, "central", profile_id="classic")
+
+        self.assertEqual(c_before, c_after)
+        self.assertEqual(e_run_1, e_run_2)
+        self.assertNotEqual(c_before["source_model"], e_run_1["source_model"])
+
+    def test_expanded_station_selection_policy_and_unreachable_hospital(self):
+        # West patient (B2) is closest to A1; East patient (C5) is closest to E5
+        west_res = run_agent_simulation("normal", True, "west", profile_id="expanded")
+        east_res = run_agent_simulation("normal", True, "east", profile_id="expanded")
+        self.assertEqual(west_res["station"]["junction"], "A1")
+        self.assertEqual(east_res["station"]["junction"], "E5")
+
+        # Verify unreachable hospital returns None on expanded profile when isolated
+        from agents.base import CityContext
+        from agents.emergency import EmergencyAgent
+        from agents.map_data import EXPANDED_PROFILE
+
+        isolated = frozenset(
+            r["id"]
+            for r in EXPANDED_PROFILE.roads
+            if r["start"] in {"A5", "C4", "E2"} or r["end"] in {"A5", "C4", "E2"}
+        )
+        ctx = CityContext(
+            crisis_name="closure",
+            blackout=False,
+            closed_roads=isolated,
+            emergency_junction="C3",
+            profile=EXPANDED_PROFILE,
+        )
+        self.assertIsNone(EmergencyAgent().choose_hospital(ctx, "none"))
+
+
 if __name__ == "__main__":
     unittest.main()

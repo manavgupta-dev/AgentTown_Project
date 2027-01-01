@@ -130,13 +130,17 @@ export function parseSimulationEvents(
           { from: 'traffic', to: 'coordinator', label: 'Signal power', tone: 'cyan' },
         );
       }
-    } else if (lower.includes('coordinator allocates backup power to north hospital') || (lower.includes('coordinator prioritizes') && lower.includes('electricity powers'))) {
+    } else if (
+      lower.includes('coordinator allocates backup power to north hospital') ||
+      lower.includes('coordinator allocates backup power to north medical center') ||
+      (lower.includes('coordinator prioritizes') && lower.includes('electricity powers'))
+    ) {
       tone = 'decision';
       actors.add('coordinator');
       actors.add('electricity');
       actors.add('emergency');
       links.push(
-        { from: 'coordinator', to: 'electricity', label: 'Power North Hosp.', tone: 'emerald' },
+        { from: 'coordinator', to: 'electricity', label: 'Power Hospital', tone: 'emerald' },
         { from: 'electricity', to: 'emergency', label: 'Hospital powered', tone: 'amber' },
       );
     } else if (lower.includes('coordinator allocates backup power to traffic signals')) {
@@ -245,17 +249,17 @@ export function getCoordinatorSummary(result: AgentRunResponse | null): {
       detail: `Result: backup sent to ${formatBackupTarget(result.backup_target)}, routed to ${result.destination.hospital} (${result.arrival_minutes} min).`,
     };
   }
-  if (result.backup_target === 'North Hospital') {
+  if (result.backup_target !== 'none' && result.backup_target !== 'traffic signals') {
     return {
       modeLabel: 'COORDINATED',
-      message: 'Allocated backup power to North Hospital because it minimized total emergency mission time.',
+      message: `Allocated backup power to ${result.backup_target} because it minimized total emergency mission time.`,
       detail: `Destination: ${result.destination.hospital} · Total ${result.arrival_minutes} min.`,
     };
   }
   if (result.backup_target === 'traffic signals') {
     return {
       modeLabel: 'COORDINATED',
-      message: 'Allocated backup power to traffic signals because South Hospital remained powered and produced a faster total mission.',
+      message: `Allocated backup power to traffic signals because ${result.destination.hospital} remained powered and produced a faster total mission.`,
       detail: `Destination: ${result.destination.hospital} · Total ${result.arrival_minutes} min.`,
     };
   }

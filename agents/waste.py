@@ -1,5 +1,4 @@
 from agents.base import Agent, AgentReport, CityContext
-from agents.map_data import WASTE_BLOCKED_ROADS
 
 
 class WasteAgent(Agent):
@@ -15,7 +14,10 @@ class WasteAgent(Agent):
         return AgentReport(self.id, "DONE", "Collection trucks are on schedule.")
 
     def act(
-        self, coordinated: bool, route_roads: list[str]
+        self,
+        coordinated: bool,
+        route_roads: list[str],
+        blocked_roads: frozenset[str] | None = None,
     ) -> tuple[AgentReport, int]:
         if coordinated:
             return (
@@ -28,7 +30,10 @@ class WasteAgent(Agent):
                 0,
             )
 
-        conflict = WASTE_BLOCKED_ROADS.intersection(route_roads)
+        from agents.map_data import WASTE_BLOCKED_ROADS
+
+        targets = blocked_roads if blocked_roads is not None else WASTE_BLOCKED_ROADS
+        conflict = targets.intersection(route_roads)
         if conflict:
             roads = ", ".join(sorted(conflict))
             return (

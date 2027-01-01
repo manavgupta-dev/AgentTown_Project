@@ -22,6 +22,7 @@ import { formatBackupTarget } from '../../utils/formatters';
 import type { AgentRunResponse, CrisisScenario } from '../../types/city';
 
 export interface ComparisonPair {
+  profileLabel?: string;
   scenario: CrisisScenario;
   scenarioLabel: string;
   emergencyLabel?: string;
@@ -126,7 +127,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
           </div>
           <div>
             <h2 className="text-sm font-semibold text-white">
-              Mode Comparison — {scenarioLabel}
+              Mode Comparison — {comparison.profileLabel ? `${comparison.profileLabel} · ` : ''}{scenarioLabel}
               {comparison.emergencyLabel ? ` · ${comparison.emergencyLabel}` : ''}
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">

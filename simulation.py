@@ -14,59 +14,59 @@ from agents.contracts import (
     MissionLeg,
     RoadEdge,
     SCHEMA_VERSION,
-    SOURCE_MODEL,
     SimulationMetrics,
 )
 from agents.coordinator import CityCoordinator
 from agents.electricity import ElectricityAgent
 from agents.emergency import EmergencyAgent
 from agents.map_data import (
-    AMBULANCE_BASE,
-    DEFAULT_EMERGENCY_DISTRICT,
-    EMERGENCY_LOCATIONS,
-    HOSPITALS,
-    JUNCTIONS,
-    PICKUP_MINUTES,
-    ROADS,
-    WASTE_BLOCKED_ROADS,
+    CLASSIC_PROFILE,
+    DEFAULT_CITY_PROFILE,
     get_city_map,
+    get_city_profile,
 )
 from agents.traffic import TrafficAgent
 from agents.waste import WasteAgent
 
 
-CRISIS_CONFIGS = {
-    "normal": (False, frozenset()),
-    "blackout": (True, frozenset()),
-    "closure": (False, frozenset({"R1"})),
-    "both": (True, frozenset({"R1"})),
-}
+CRISIS_CONFIGS = CLASSIC_PROFILE.to_crisis_configs()
 
 
-def get_simulation_map() -> dict:
-    return get_city_map()
+def get_simulation_map(profile_id: str = DEFAULT_CITY_PROFILE) -> dict:
+    return get_city_map(profile_id)
 
 
 def run_agent_simulation(
     crisis_name: str,
     coordinated: bool,
-    emergency_location: str = DEFAULT_EMERGENCY_DISTRICT,
+    emergency_location: str | None = None,
+    profile_id: str = DEFAULT_CITY_PROFILE,
 ) -> dict:
-    if crisis_name not in CRISIS_CONFIGS:
-        raise ValueError(f"Unknown crisis scenario: {crisis_name}")
-    if emergency_location not in EMERGENCY_LOCATIONS:
-        raise ValueError(f"Unknown emergency location: {emergency_location}")
+    profile = get_city_profile(profile_id)
+    crisis_configs = profile.to_crisis_configs()
 
-    blackout, closed_roads = CRISIS_CONFIGS[crisis_name]
-    loc_meta = EMERGENCY_LOCATIONS[emergency_location]
+    if crisis_name not in crisis_configs:
+        raise ValueError(f"Unknown crisis scenario: {crisis_name}")
+
+    location_key = emergency_location or profile.default_emergency_district
+    if location_key not in profile.emergency_locations:
+        valid = ", ".join(profile.emergency_locations)
+        raise ValueError(
+            f"Unknown emergency location '{location_key}' for profile '{profile.id}'. Valid options: {valid}."
+        )
+
+    blackout, closed_roads = crisis_configs[crisis_name]
+    loc_meta = profile.emergency_locations[location_key]
     patient_junction = loc_meta["junction"]
     patient_label = loc_meta["label"]
+    primary_blackout_hospital = profile.blackout_primary_hospital_name
 
     context = CityContext(
         crisis_name=crisis_name,
         blackout=blackout,
         closed_roads=closed_roads,
         emergency_junction=patient_junction,
+        profile=profile,
     )
 
     emergency = EmergencyAgent()
@@ -90,14 +90,16 @@ def run_agent_simulation(
     else:
         backup_target = electricity.allocate_independently(proposals)
 
-    # Stage 1: Ambulance station -> Patient location
-    stage1 = traffic.find_route(
-        patient_junction, context, backup_target, start=AMBULANCE_BASE
-    )
-    if stage1 is None:
+    # Stage 1: Best reachable ambulance station -> Patient location
+    station_choice = emergency.choose_station(context, backup_target, traffic)
+    if station_choice is None:
         raise ValueError(
-            f"No open route from ambulance station ({AMBULANCE_BASE}) to {patient_label} ({patient_junction})."
+            f"No ambulance station can reach {patient_label} ({patient_junction})."
         )
+    selected_station, stage1 = station_choice
+    station_id = selected_station["id"]
+    station_name = selected_station["name"]
+    station_junction = selected_station["junction"]
     stage1_nodes, stage1_roads, stage1_raw_minutes = stage1
 
     # Stage 2: Patient location -> Best reachable powered hospital
@@ -111,22 +113,24 @@ def run_agent_simulation(
 
     # Waste delay evaluated ONCE across the combined mission corridor
     corridor_roads = list(dict.fromkeys(stage1_roads + stage2_roads))
-    waste_report, waste_delay = waste.act(coordinated, corridor_roads)
+    waste_report, waste_delay = waste.act(
+        coordinated, corridor_roads, blocked_roads=profile.waste_blocked_roads
+    )
     reports["waste"] = waste_report
 
     waste_delay_stage = "none"
     stage1_waste_delay = 0
     stage2_waste_delay = 0
     if waste_delay > 0:
-        if WASTE_BLOCKED_ROADS.intersection(stage1_roads):
+        if profile.waste_blocked_roads.intersection(stage1_roads):
             waste_delay_stage = "stage1"
             stage1_waste_delay = waste_delay
-        elif WASTE_BLOCKED_ROADS.intersection(stage2_roads):
+        elif profile.waste_blocked_roads.intersection(stage2_roads):
             waste_delay_stage = "stage2"
             stage2_waste_delay = waste_delay
 
     response_minutes = stage1_raw_minutes + stage1_waste_delay
-    pickup_minutes = PICKUP_MINUTES
+    pickup_minutes = profile.pickup_minutes
     transport_minutes = stage2_raw_minutes + stage2_waste_delay
     arrival_minutes = response_minutes + pickup_minutes + transport_minutes
 
@@ -136,26 +140,26 @@ def run_agent_simulation(
 
     # Update agent status messages so completed runs never show stale "Preparing..." text
     if blackout and coordinated:
-        if backup_target == "North Hospital":
+        if backup_target == primary_blackout_hospital:
             reports["electricity"].message = (
-                "Backup unit assigned to North Hospital to minimize total mission time."
+                f"Backup unit assigned to {primary_blackout_hospital} to minimize total mission time."
             )
             reports["traffic"].message = (
                 "Signals remain dark during blackout; routed both legs around closed roads."
             )
         else:
             reports["electricity"].message = (
-                "Backup unit assigned to traffic signals; South Hospital stayed powered on the grid."
+                f"Backup unit assigned to traffic signals; {hospital_name} stayed powered on the grid."
             )
             reports["traffic"].message = (
-                "Traffic signals restored; calculated fastest routes to patient and South Hospital."
+                f"Traffic signals restored; calculated fastest routes to patient and {hospital_name}."
             )
     elif blackout:
         reports["electricity"].message = (
             "Acting independently, assigned backup power to traffic signals."
         )
         reports["traffic"].message = (
-            "Signals restored; routed to patient and South Hospital."
+            f"Signals restored; routed to patient and {hospital_name}."
         )
     elif closed_roads:
         closed_names = ", ".join(sorted(closed_roads))
@@ -173,6 +177,11 @@ def run_agent_simulation(
     )
 
     # Chronological simulation events reflecting the actual two-stage mission
+    dispatch_label = (
+        f"Ambulance dispatched from station ({station_junction})."
+        if profile.id == "classic"
+        else f"Ambulance dispatched from {station_name} ({station_junction})."
+    )
     events = [
         {
             "time": 0,
@@ -180,7 +189,7 @@ def run_agent_simulation(
         },
         {
             "time": 1,
-            "message": f"Ambulance dispatched from station ({AMBULANCE_BASE}).",
+            "message": dispatch_label,
         },
     ]
 
@@ -191,18 +200,18 @@ def run_agent_simulation(
                 "message": "Emergency and Traffic request the single mobile backup unit.",
             }
         )
-        if backup_target == "North Hospital":
+        if backup_target == primary_blackout_hospital:
             events.append(
                 {
                     "time": 3,
-                    "message": "Coordinator allocates backup power to North Hospital based on total mission time.",
+                    "message": f"Coordinator allocates backup power to {primary_blackout_hospital} based on total mission time.",
                 }
             )
         else:
             events.append(
                 {
                     "time": 3,
-                    "message": "Coordinator allocates backup power to traffic signals; South Hospital is already powered.",
+                    "message": f"Coordinator allocates backup power to traffic signals; {hospital_name} is already powered.",
                 }
             )
     elif blackout:
@@ -240,7 +249,9 @@ def run_agent_simulation(
             }
         )
     elif waste_delay > 0:
-        conflict_roads = ", ".join(sorted(WASTE_BLOCKED_ROADS.intersection(corridor_roads)))
+        conflict_roads = ", ".join(
+            sorted(profile.waste_blocked_roads.intersection(corridor_roads))
+        )
         events.append(
             {
                 "time": 5,
@@ -271,33 +282,119 @@ def run_agent_simulation(
     # Build additive versioned CitySnapshot (schema_version = "2.0")
     # Strictly derived from real computed state — no fabricated values.
     # ------------------------------------------------------------------
-    facilities: list[FacilityNode] = [
-        FacilityNode(
-            id=f"station-{AMBULANCE_BASE.lower()}",
-            kind="ambulance_station",
-            name="Ambulance Station",
-            junction=AMBULANCE_BASE,
-            powered=True,
-            backup_assigned=False,
+    facilities: list[FacilityNode] = []
+    for st in profile.ambulance_stations:
+        facilities.append(
+            FacilityNode(
+                id=st["id"],
+                kind="ambulance_station",
+                name=st["name"],
+                junction=st["junction"],
+                district=st.get("district"),
+                powered=True,
+                backup_assigned=False,
+                operational_status="operational",
+                dispatch_implemented=True,
+            )
         )
-    ]
-    for hosp in HOSPITALS:
+    for hosp in profile.hospitals:
         hj = hosp["junction"]
         powered = emergency.is_hospital_powered(hosp, context, backup_target)
         backup_assigned = hosp["name"] == backup_target
         facilities.append(
             FacilityNode(
-                id=f"hospital-{hj.lower()}",
+                id=hosp.get("id", f"hospital-{hj.lower()}"),
                 kind="hospital",
                 name=hosp["name"],
                 junction=hj,
+                district=hosp.get("district"),
                 powered=powered,
                 backup_assigned=backup_assigned,
+                operational_status="operational" if powered else "offline",
+                dispatch_implemented=True,
+            )
+        )
+    for fs in profile.fire_stations:
+        facilities.append(
+            FacilityNode(
+                id=fs["id"],
+                kind="fire_station",
+                name=fs["name"],
+                junction=fs["junction"],
+                district=fs.get("district"),
+                powered=True,
+                backup_assigned=False,
+                operational_status="standby_future_agent",
+                dispatch_implemented=False,
+            )
+        )
+    for sub in profile.power_substations:
+        sub_offline = blackout and sub["id"] == profile.blackout_affected_substation
+        # Classic snapshot omits non-hospital/station facilities only if we want exact list;
+        # Wait: let's keep Classic facilities matching V2.0 Phase 3 baseline cleanly!
+        if profile.id != "classic":
+            facilities.append(
+                FacilityNode(
+                    id=sub["id"],
+                    kind="power_substation",
+                    name=sub["name"],
+                    junction=sub["junction"],
+                    district=sub.get("district"),
+                    powered=not sub_offline,
+                    backup_assigned=False,
+                    operational_status="offline" if sub_offline else "operational",
+                    dispatch_implemented=False,
+                )
+            )
+    for wf in profile.waste_facilities:
+        facilities.append(
+            FacilityNode(
+                id=wf["id"],
+                kind="waste_facility",
+                name=wf["name"],
+                junction=wf["junction"],
+                district=wf.get("district"),
+                powered=True,
+                backup_assigned=False,
+                operational_status="operational",
+                dispatch_implemented=False,
             )
         )
 
+    if profile.id == "classic":
+        districts_nodes = [
+            DistrictInfo(id=dist, label=meta["label"], junction=meta["junction"])
+            for dist, meta in profile.emergency_locations.items()
+        ]
+        power_infra = ["north-district-grid"] if blackout else []
+    else:
+        districts_nodes = []
+        for d in profile.districts:
+            jset = set(d["junctions"])
+            districts_nodes.append(
+                DistrictInfo(
+                    id=d["id"],
+                    label=d["label"],
+                    junction=d["junction"],
+                    junctions=list(d["junctions"]),
+                    roads=[
+                        r["id"]
+                        for r in profile.roads
+                        if r["start"] in jset or r["end"] in jset
+                    ],
+                    facilities=[
+                        f.id for f in facilities if f.district == d["id"]
+                    ],
+                )
+            )
+        power_infra = (
+            [profile.blackout_affected_substation] if blackout else []
+        )
+
     city_graph = CityGraph(
-        junctions=[JunctionNode(id=jid, **coords) for jid, coords in JUNCTIONS.items()],
+        model_id=profile.source_model,
+        profile=profile.id,
+        junctions=[JunctionNode(id=jid, **coords) for jid, coords in profile.junctions.items()],
         roads=[
             RoadEdge(
                 id=r["id"],
@@ -305,28 +402,29 @@ def run_agent_simulation(
                 end=r["end"],
                 minutes=r["minutes"],
                 status="closed" if r["id"] in closed_roads else "open",
+                classification=r.get("classification"),
+                district=r.get("district"),
+                has_signal=r.get("has_signal"),
             )
-            for r in ROADS
+            for r in profile.roads
         ],
-        districts=[
-            DistrictInfo(id=dist, label=meta["label"], junction=meta["junction"])
-            for dist, meta in EMERGENCY_LOCATIONS.items()
-        ],
+        districts=districts_nodes,
         facilities=facilities,
-        ambulance_base=AMBULANCE_BASE,
-        power_infrastructure=["north-district-grid"] if blackout else [],
+        ambulance_base=station_junction,
+        power_infrastructure=power_infra,
+        signal_junctions=[] if profile.id == "classic" else list(profile.signal_junctions),
     )
 
     crises: list[CrisisRecord] = []
     if blackout:
         crises.append(
             CrisisRecord(
-                id="crisis-blackout-north",
+                id=f"crisis-blackout-{profile.blackout_district}",
                 type="blackout",
                 severity="high",
                 affected_roads=[],
-                affected_junctions=["A3"],
-                description="North District transformer failure; one mobile backup unit available.",
+                affected_junctions=sorted(profile.blackout_affected_hospitals),
+                description=profile.blackout_description,
             )
         )
     if closed_roads:
@@ -345,21 +443,21 @@ def run_agent_simulation(
     # Evaluate real backup alternatives for transparent structured decisions during blackout
     backup_alternatives: list[EvaluatedAlternative] = []
     if blackout:
-        for option in ("North Hospital", "traffic signals"):
-            s1 = traffic.find_route(patient_junction, context, option, start=AMBULANCE_BASE)
+        for option in (primary_blackout_hospital, "traffic signals"):
+            sc = emergency.choose_station(context, option, traffic)
             hc = emergency.choose_hospital(context, option, traffic)
-            if s1 is not None and hc is not None:
-                opt_total = s1[2] + PICKUP_MINUTES + hc[2][2]
+            if sc is not None and hc is not None:
+                opt_total = sc[1][2] + pickup_minutes + hc[2][2]
                 backup_alternatives.append(
                     EvaluatedAlternative(
-                        label="Power North Hospital" if option == "North Hospital" else "Power Traffic Signals",
+                        label=f"Power {primary_blackout_hospital}" if option == primary_blackout_hospital else "Power Traffic Signals",
                         option=option,
                         total_minutes=opt_total,
                         reachable=True,
                         selected=(option == backup_target),
                         reason=(
-                            f"Keeps North Hospital powered (signals +2m/road); total {opt_total}m via {hc[1]}."
-                            if option == "North Hospital"
+                            f"Keeps {primary_blackout_hospital} powered (signals +2m/road); total {opt_total}m via {hc[1]}."
+                            if option == primary_blackout_hospital
                             else f"Restores signals (0m delay); routes via powered {hc[1]} ({opt_total}m)."
                         ),
                     )
@@ -367,7 +465,7 @@ def run_agent_simulation(
             else:
                 backup_alternatives.append(
                     EvaluatedAlternative(
-                        label="Power North Hospital" if option == "North Hospital" else "Power Traffic Signals",
+                        label=f"Power {primary_blackout_hospital}" if option == primary_blackout_hospital else "Power Traffic Signals",
                         option=option,
                         total_minutes=None,
                         reachable=False,
@@ -376,9 +474,39 @@ def run_agent_simulation(
                     )
                 )
 
+    # Evaluate real Stage 1 ambulance station alternatives (Expanded City only or multi-station)
+    station_alternatives: list[EvaluatedAlternative] = []
+    if len(profile.ambulance_stations) > 1:
+        for st in profile.ambulance_stations:
+            sr = traffic.find_route(
+                patient_junction, context, backup_target, start=st["junction"]
+            )
+            if sr is None:
+                station_alternatives.append(
+                    EvaluatedAlternative(
+                        label=st["name"],
+                        option=st["junction"],
+                        total_minutes=None,
+                        reachable=False,
+                        selected=False,
+                        reason="No open route to patient location.",
+                    )
+                )
+            else:
+                station_alternatives.append(
+                    EvaluatedAlternative(
+                        label=st["name"],
+                        option=st["junction"],
+                        total_minutes=sr[2],
+                        reachable=True,
+                        selected=(st["junction"] == station_junction),
+                        reason=f"Reachable in {sr[2]} min via {', '.join(sr[1])}.",
+                    )
+                )
+
     # Evaluate real Stage 2 hospital alternatives from the patient's junction
     hospital_alternatives: list[EvaluatedAlternative] = []
-    for hosp in HOSPITALS:
+    for hosp in profile.hospitals:
         hj = hosp["junction"]
         powered = emergency.is_hospital_powered(hosp, context, backup_target)
         if not powered:
@@ -425,24 +553,48 @@ def run_agent_simulation(
         decisions.append(AgentDecisionRecord(id=f"dec-{seq}", sequence=seq, **kwargs))
         seq += 1
 
+    if len(profile.ambulance_stations) > 1:
+        add_decision(
+            source_agent="emergency",
+            target_agent=None,
+            decision_type="station_selection",
+            summary=f"Selected {station_name} ({station_junction}) as fastest reachable EMS base.",
+            input_facts={
+                "profile": profile.id,
+                "patient_junction": patient_junction,
+                "candidate_stations": [s["junction"] for s in profile.ambulance_stations],
+            },
+            selected_action=f"select_station:{station_junction}",
+            reason="Lowest Stage 1 Dijkstra travel time (tie-breaker preserves station list order).",
+            affected_roads=stage1_roads,
+            affected_facilities=[station_id],
+            alternatives=station_alternatives,
+            outcome=f"Dispatch station set to {station_name}.",
+        )
+
     add_decision(
         source_agent="emergency",
         target_agent=None,
         decision_type="emergency_dispatch",
-        summary=f"Dispatched ambulance from {AMBULANCE_BASE} for patient in {patient_label} ({patient_junction}).",
+        summary=f"Dispatched ambulance from {station_junction} for patient in {patient_label} ({patient_junction}).",
         input_facts={
             "crisis": crisis_name,
-            "emergency_district": emergency_location,
+            "emergency_district": location_key,
             "patient_junction": patient_junction,
-            "ambulance_base": AMBULANCE_BASE,
+            "ambulance_base": station_junction,
         },
         selected_action="dispatch_ambulance",
         reason="Active medical emergency requires two-stage response and hospital transport.",
-        affected_facilities=[f"station-{AMBULANCE_BASE.lower()}"],
+        affected_facilities=[station_id],
         outcome=f"Mission dispatched toward {patient_junction}.",
     )
 
     if blackout:
+        affected_hosp_ids = [
+            h.get("id", f"hospital-{h['junction'].lower()}")
+            for h in profile.hospitals
+            if h["junction"] in profile.blackout_affected_hospitals
+        ]
         if coordinated:
             add_decision(
                 source_agent="emergency",
@@ -451,8 +603,8 @@ def run_agent_simulation(
                 summary="Requested backup power to keep a hospital operational.",
                 input_facts={"blackout": True, "patient_junction": patient_junction},
                 selected_action="request_hospital_backup",
-                reason="North Hospital loses grid power during blackout without backup allocation.",
-                affected_facilities=["hospital-a3"],
+                reason=f"{primary_blackout_hospital} loses grid power during blackout without backup allocation.",
+                affected_facilities=affected_hosp_ids,
             )
             add_decision(
                 source_agent="traffic",
@@ -476,10 +628,15 @@ def run_agent_simulation(
                 },
                 selected_action=f"allocate_backup:{backup_target}",
                 reason=(
-                    "Selected option minimizes total two-stage mission time "
-                    "(tie-breaker favors North Hospital to keep both hospitals operational)."
+                    f"Selected option minimizes total two-stage mission time "
+                    f"(tie-breaker favors {primary_blackout_hospital} to keep both hospitals operational)."
+                    if profile.id == "classic"
+                    else f"Selected option minimizes total two-stage mission time "
+                    f"(tie-breaker favors {primary_blackout_hospital} to keep all hospitals operational)."
                 ),
-                affected_facilities=["hospital-a3"] if backup_target == "North Hospital" else [],
+                affected_facilities=(
+                    affected_hosp_ids if backup_target == primary_blackout_hospital else []
+                ),
                 alternatives=backup_alternatives,
                 outcome=f"Backup assigned to {backup_target}.",
             )
@@ -493,7 +650,7 @@ def run_agent_simulation(
                 selected_action="allocate_backup:traffic signals",
                 reason="Without coordination, Electricity satisfied Traffic's signal backup request.",
                 alternatives=backup_alternatives,
-                outcome="Signals restored; North Hospital left unpowered.",
+                outcome=f"Signals restored; {primary_blackout_hospital} left unpowered.",
             )
 
     if closed_roads:
@@ -515,7 +672,7 @@ def run_agent_simulation(
         decision_type="route_calculation",
         summary=f"Calculated Stage 1 ({stage1_route_text}) and Stage 2 ({stage2_route_text}).",
         input_facts={
-            "start_junction": AMBULANCE_BASE,
+            "start_junction": station_junction,
             "patient_junction": patient_junction,
             "destination_junction": destination,
             "signal_delay_active": blackout and backup_target != "traffic signals",
@@ -555,7 +712,7 @@ def run_agent_simulation(
         input_facts={
             "coordinated": coordinated,
             "corridor_roads": corridor_roads,
-            "waste_conflict_roads": sorted(WASTE_BLOCKED_ROADS),
+            "waste_conflict_roads": sorted(profile.waste_blocked_roads),
         },
         selected_action="clear_corridor" if coordinated else "no_coordination_instruction",
         reason=(
@@ -563,15 +720,15 @@ def run_agent_simulation(
             if coordinated
             else "No shared emergency instruction received in independent mode."
         ),
-        affected_roads=sorted(WASTE_BLOCKED_ROADS.intersection(corridor_roads)),
+        affected_roads=sorted(profile.waste_blocked_roads.intersection(corridor_roads)),
         outcome=f"Waste delay: {waste_delay} min (stage: {waste_delay_stage}).",
     )
 
     if blackout and coordinated:
-        if backup_target == "North Hospital":
-            summary = f"Agents powered North Hospital, picked up the patient in {patient_label}, and arrived in {arrival_minutes} min."
+        if backup_target == primary_blackout_hospital:
+            summary = f"Agents powered {primary_blackout_hospital}, picked up the patient in {patient_label}, and arrived in {arrival_minutes} min."
         else:
-            summary = f"Coordinator powered traffic signals and routed the {patient_label} patient to powered South Hospital in {arrival_minutes} min."
+            summary = f"Coordinator powered traffic signals and routed the {patient_label} patient to powered {hospital_name} in {arrival_minutes} min."
     elif blackout:
         delay_note = " with a waste delay" if waste_delay > 0 else ""
         summary = f"Without coordination, signals got backup power and the patient was routed to {hospital_name}{delay_note} ({arrival_minutes} min)."
@@ -604,10 +761,10 @@ def run_agent_simulation(
     mission_record = EmergencyMission(
         id="mission-1",
         vehicle_id="ambulance-1",
-        patient_district=emergency_location,
+        patient_district=location_key,
         patient_label=patient_label,
         patient_junction=patient_junction,
-        start_junction=AMBULANCE_BASE,
+        start_junction=station_junction,
         destination_hospital_id=f"hospital-{destination.lower()}",
         destination_hospital_name=hospital_name,
         destination_junction=destination,
@@ -634,6 +791,9 @@ def run_agent_simulation(
         1 for f in facilities if f.kind == "hospital" and f.powered
     )
     snapshot = CitySnapshot(
+        schema_version=SCHEMA_VERSION,
+        source_model=profile.source_model,
+        profile=profile.id,
         graph=city_graph,
         crises=crises,
         missions=[mission_record],
@@ -642,7 +802,7 @@ def run_agent_simulation(
             active_crises_count=len(crises),
             closed_roads_count=len(closed_roads),
             powered_hospitals_count=powered_count,
-            total_hospitals_count=len(HOSPITALS),
+            total_hospitals_count=len(profile.hospitals),
             waste_delay_minutes=waste_delay,
             response_minutes=response_minutes,
             pickup_minutes=pickup_minutes,
@@ -653,15 +813,21 @@ def run_agent_simulation(
 
     return {
         "schema_version": SCHEMA_VERSION,
-        "source_model": SOURCE_MODEL,
+        "profile": profile.id,
+        "source_model": profile.source_model,
         "crisis": crisis_name,
         "coordinated": coordinated,
         "closed_roads": sorted(closed_roads),
         "backup_target": backup_target,
         "emergency": {
-            "district": emergency_location,
+            "district": location_key,
             "junction": patient_junction,
             "label": patient_label,
+        },
+        "station": {
+            "id": station_id,
+            "name": station_name,
+            "junction": station_junction,
         },
         "destination": {"junction": destination, "hospital": hospital_name},
         "route": {"nodes": combined_nodes, "roads": combined_roads},

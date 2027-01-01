@@ -18,6 +18,8 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  /** Dynamic simulator subtitle derived from active city profile graph count. */
+  simulatorSubtitle?: string;
 }
 
 const NAV_ITEMS: Array<{
@@ -63,7 +65,14 @@ export function Sidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
+  simulatorSubtitle = '9-junction map',
 }: SidebarProps) {
+  const navItems = NAV_ITEMS.map((item) =>
+    item.id === 'crisis-simulator'
+      ? { ...item, subtitle: simulatorSubtitle }
+      : item,
+  );
+
   const renderContent = (isCollapsed: boolean) => (
     <div className="flex h-full flex-col bg-[#0a1220]">
       {/* Brand */}
@@ -110,7 +119,7 @@ export function Sidebar({
             Views
           </p>
         )}
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
           return (

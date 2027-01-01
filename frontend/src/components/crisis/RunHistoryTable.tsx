@@ -4,6 +4,7 @@ import { formatBackupTarget } from '../../utils/formatters';
 
 export interface RunHistoryEntry {
   id: string;
+  profileLabel: string;
   scenarioLabel: string;
   coordinated: boolean;
   arrivalMinutes: number;
@@ -57,6 +58,7 @@ export function RunHistoryTable({ entries, onClear }: RunHistoryTableProps) {
           <table className="w-full min-w-[620px] text-left text-xs">
             <thead className="bg-slate-950/80 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               <tr>
+                <th className="px-4 py-2.5">City</th>
                 <th className="px-4 py-2.5">Scenario</th>
                 <th className="px-4 py-2.5">Mode</th>
                 <th className="px-4 py-2.5">Arrival Time</th>
@@ -68,6 +70,18 @@ export function RunHistoryTable({ entries, onClear }: RunHistoryTableProps) {
             <tbody className="divide-y divide-slate-800/70 bg-slate-900/30">
               {entries.map((entry) => (
                 <tr key={entry.id} className="hover:bg-slate-800/40">
+                  <td className="px-4 py-2.5">
+                    <span
+                      className={cn(
+                        'inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                        entry.profileLabel === 'Expanded'
+                          ? 'border-cyan-500/35 bg-cyan-500/15 text-cyan-300'
+                          : 'border-slate-600/70 bg-slate-800/80 text-slate-300',
+                      )}
+                    >
+                      {entry.profileLabel}
+                    </span>
+                  </td>
                   <td className="px-4 py-2.5 font-medium text-slate-200">
                     {entry.scenarioLabel}
                   </td>

@@ -253,6 +253,7 @@ export function HospitalBuilding({
   isDestination,
   isOutage,
   hasBackupPower,
+  hideLabels = false,
   tooltip,
   onHover,
   onLeave,
@@ -263,6 +264,7 @@ export function HospitalBuilding({
   isDestination: boolean;
   isOutage: boolean;
   hasBackupPower: boolean;
+  hideLabels?: boolean;
   tooltip: TooltipInfo;
   onHover: HoverHandler;
   onLeave: () => void;
@@ -381,29 +383,31 @@ export function HospitalBuilding({
       </g>
 
       {/* Name + dynamic status pill */}
-      <g transform={`translate(${cx}, ${roofY - 40})`}>
-        <rect
-          x={-48}
-          y={-11}
-          width={96}
-          height={18}
-          rx={9}
-          fill="rgba(7, 11, 18, 0.9)"
-          stroke={statusColor}
-          strokeWidth={1}
-        />
-        <text
-          y={1.5}
-          textAnchor="middle"
-          fill={isOutage ? '#fda4af' : hasBackupPower ? '#fde68a' : isDestination ? '#6ee7b7' : '#e2e8f0'}
-          fontSize="9.5"
-          fontWeight="700"
-        >
-          {name}
-        </text>
-      </g>
+      {!hideLabels && (
+        <g transform={`translate(${cx}, ${roofY - 40})`}>
+          <rect
+            x={-48}
+            y={-11}
+            width={96}
+            height={18}
+            rx={9}
+            fill="rgba(7, 11, 18, 0.9)"
+            stroke={statusColor}
+            strokeWidth={1}
+          />
+          <text
+            y={1.5}
+            textAnchor="middle"
+            fill={isOutage ? '#fda4af' : hasBackupPower ? '#fde68a' : isDestination ? '#6ee7b7' : '#e2e8f0'}
+            fontSize="9.5"
+            fontWeight="700"
+          >
+            {name}
+          </text>
+        </g>
+      )}
 
-      {(isOutage || hasBackupPower) && (
+      {!hideLabels && (isOutage || hasBackupPower) && (
         <g transform={`translate(${cx}, ${cy + 30})`}>
           <rect
             x={-44}
@@ -437,6 +441,7 @@ export function AmbulanceStation({
   cy,
   junctionId,
   showId = true,
+  hideLabels = false,
   tooltip,
   onHover,
   onLeave,
@@ -445,6 +450,7 @@ export function AmbulanceStation({
   cy: number;
   junctionId: string;
   showId?: boolean;
+  hideLabels?: boolean;
   tooltip: TooltipInfo;
   onHover: HoverHandler;
   onLeave: () => void;
@@ -483,12 +489,14 @@ export function AmbulanceStation({
         EMS
       </text>
       {/* Badge */}
-      <g transform={`translate(${cx}, ${roofY - 18})`}>
-        <rect x={-52} y={-9} width={104} height={17} rx={8.5} fill="rgba(7,11,18,0.9)" stroke="#38bdf8" strokeWidth={1} />
-        <text y={2.5} textAnchor="middle" fill="#7dd3fc" fontSize="8.8" fontWeight="700">
-          {showId ? `Ambulance Base (${junctionId})` : 'Ambulance Station'}
-        </text>
-      </g>
+      {!hideLabels && (
+        <g transform={`translate(${cx}, ${roofY - 18})`}>
+          <rect x={-52} y={-9} width={104} height={17} rx={8.5} fill="rgba(7,11,18,0.9)" stroke="#38bdf8" strokeWidth={1} />
+          <text y={2.5} textAnchor="middle" fill="#7dd3fc" fontSize="8.8" fontWeight="700">
+            {showId ? `Ambulance Base (${junctionId})` : 'Ambulance Station'}
+          </text>
+        </g>
+      )}
     </g>
   );
 }
@@ -579,6 +587,7 @@ export function PatientEmergencyMarker({
   y,
   pickedUp,
   label = 'Patient Location',
+  hideLabel = false,
   tooltip,
   onHover,
   onLeave,
@@ -587,6 +596,7 @@ export function PatientEmergencyMarker({
   y: number;
   pickedUp: boolean;
   label?: string;
+  hideLabel?: boolean;
   tooltip: TooltipInfo;
   onHover: HoverHandler;
   onLeave: () => void;
@@ -655,27 +665,123 @@ export function PatientEmergencyMarker({
         </text>
       )}
       {/* Floating label pill */}
-      <g transform="translate(0, -40)">
-        <rect
-          x={-48}
-          y={-9}
-          width={96}
-          height={16}
-          rx={8}
-          fill="rgba(7,11,18,0.92)"
-          stroke={accent}
-          strokeWidth={1}
-        />
-        <text
-          y={2}
-          textAnchor="middle"
-          fill={pickedUp ? '#6ee7b7' : '#fecdd3'}
-          fontSize="8.3"
-          fontWeight="700"
-        >
-          {pickedUp ? 'Patient Picked Up' : label}
-        </text>
-      </g>
+      {!hideLabel && (
+        <g transform="translate(0, -40)">
+          <rect
+            x={-48}
+            y={-9}
+            width={96}
+            height={16}
+            rx={8}
+            fill="rgba(7,11,18,0.92)"
+            stroke={accent}
+            strokeWidth={1}
+          />
+          <text
+            y={2}
+            textAnchor="middle"
+            fill={pickedUp ? '#6ee7b7' : '#fecdd3'}
+            fontSize="8.3"
+            fontWeight="700"
+          >
+            {pickedUp ? 'Patient Picked Up' : label}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+}
+
+/** Fire station facility prepared for the future Fire & Rescue Agent (infrastructure only). */
+export function FireStation({
+  cx,
+  cy,
+  label,
+  tooltip,
+  onHover,
+  onLeave,
+}: {
+  cx: number;
+  cy: number;
+  label?: string;
+  tooltip: TooltipInfo;
+  onHover: HoverHandler;
+  onLeave: () => void;
+}) {
+  const hall = isoBoxFaces(cx, cy, 17, 13, 18);
+  const tower = isoBoxFaces(cx - 8, cy - 2, 7, 6, 28);
+  return (
+    <g
+      className="cursor-pointer"
+      onMouseMove={(e) => onHover(tooltip, e)}
+      onMouseLeave={onLeave}
+    >
+      <ellipse cx={cx} cy={cy + 3} rx={26} ry={13} fill="rgba(244,63,94,0.12)" stroke="#fb7185" strokeWidth={0.9} strokeDasharray="3 3" opacity={0.75} />
+      <polygon points={hall.shadow} fill="rgba(2,6,23,0.45)" />
+      <polygon points={hall.left} fill="#7f1d1d" stroke="#fca5a5" strokeWidth={0.6} strokeOpacity={0.5} />
+      <polygon points={hall.right} fill="#450a0a" stroke="#fca5a5" strokeWidth={0.6} strokeOpacity={0.4} />
+      <polygon points={hall.top} fill="#991b1b" stroke="#fda4af" strokeWidth={0.7} />
+      <polygon points={tower.left} fill="#991b1b" stroke="#fecdd3" strokeWidth={0.5} />
+      <polygon points={tower.right} fill="#7f1d1d" stroke="#fecdd3" strokeWidth={0.5} />
+      <polygon points={tower.top} fill="#ef4444" stroke="#fecdd3" strokeWidth={0.6} />
+      <text x={cx + 2} y={cy - 13} textAnchor="middle" fill="#fee2e2" fontSize="6.8" fontWeight="800" fontFamily="JetBrains Mono, monospace">
+        FD
+      </text>
+      {label && (
+        <g transform={`translate(${cx}, ${cy - 36})`}>
+          <rect x={-30} y={-7} width={60} height={13} rx={6.5} fill="rgba(7,11,18,0.9)" stroke="#fb7185" strokeWidth={0.8} strokeOpacity={0.8} />
+          <text y={2} textAnchor="middle" fill="#fecdd3" fontSize="6.8" fontWeight="700">
+            {label}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+}
+
+/** Waste management recycling/transfer facility linked to conflict corridors. */
+export function WasteFacility({
+  cx,
+  cy,
+  label,
+  tooltip,
+  onHover,
+  onLeave,
+}: {
+  cx: number;
+  cy: number;
+  label?: string;
+  tooltip: TooltipInfo;
+  onHover: HoverHandler;
+  onLeave: () => void;
+}) {
+  const depot = isoBoxFaces(cx, cy, 15, 11, 14);
+  const silo = isoBoxFaces(cx + 10, cy + 1, 6, 6, 18);
+  return (
+    <g
+      className="cursor-pointer"
+      onMouseMove={(e) => onHover(tooltip, e)}
+      onMouseLeave={onLeave}
+    >
+      <ellipse cx={cx} cy={cy + 2} rx={22} ry={11} fill="rgba(16,185,129,0.1)" stroke="#10b981" strokeWidth={0.85} opacity={0.75} />
+      <polygon points={depot.shadow} fill="rgba(2,6,23,0.42)" />
+      <polygon points={depot.left} fill="#065f46" stroke="#6ee7b7" strokeWidth={0.55} />
+      <polygon points={depot.right} fill="#064e3b" stroke="#6ee7b7" strokeWidth={0.55} />
+      <polygon points={depot.top} fill="#047857" stroke="#6ee7b7" strokeWidth={0.6} />
+      <polygon points={silo.left} fill="#0f766e" stroke="#5eead4" strokeWidth={0.5} />
+      <polygon points={silo.right} fill="#115e59" stroke="#5eead4" strokeWidth={0.5} />
+      <polygon points={silo.top} fill="#14b8a6" stroke="#99f6e4" strokeWidth={0.55} />
+      <text x={cx - 1} y={cy - 10} textAnchor="middle" fill="#d1fae5" fontSize="6.5" fontWeight="800" fontFamily="JetBrains Mono, monospace">
+        W
+      </text>
+      {label && (
+        <g transform={`translate(${cx}, ${cy - 26})`}>
+          <rect x={-26} y={-6.5} width={52} height={12} rx={6} fill="rgba(7,11,18,0.88)" stroke="#10b981" strokeWidth={0.75} />
+          <text y={2} textAnchor="middle" fill="#a7f3d0" fontSize="6.4" fontWeight="700">
+            {label}
+          </text>
+        </g>
+      )}
     </g>
   );
 }

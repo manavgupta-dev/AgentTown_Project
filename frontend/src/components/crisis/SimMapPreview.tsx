@@ -280,6 +280,9 @@ export function SimMapPreview({
         : null;
     }
     if (playback.segment === 'pickup') {
+      if (stage1Points.length >= 2) {
+        return samplePolyline(stage1Points, 1);
+      }
       return stage2Points.length >= 1
         ? { ...stage2Points[0], angleDeg: 0 }
         : stage1Points.length >= 1

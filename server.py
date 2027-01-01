@@ -10,7 +10,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from agents.contracts import ScenarioConfig
+from agents.contracts import CityProfileId, ScenarioConfig
 from simulation import get_simulation_map, run_agent_simulation
 
 
@@ -29,8 +29,11 @@ def get_demo():
 
 
 @app.get("/agents/map")
-def get_agent_map():
-    return get_simulation_map()
+def get_agent_map(profile: CityProfileId = "classic"):
+    try:
+        return get_simulation_map(profile)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.post("/agents/run")
@@ -40,6 +43,7 @@ def run_agents(request: AgentRunRequest):
             request.crisis,
             request.coordinated,
             request.emergency_location,
+            request.profile,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Box, Map } from 'lucide-react';
 import { buildCityViewModel } from '../../adapters/cityViewModel';
 import {
@@ -11,6 +11,7 @@ import {
   WebGLErrorBoundary,
 } from '../city3d/WebGLErrorBoundary';
 import { LoadingState } from '../ui/LoadingState';
+import { ExpandedCityMap } from './ExpandedCityMap';
 import { SimMapPreview } from './SimMapPreview';
 import type {
   AgentMapResponse,
@@ -40,8 +41,11 @@ interface CityViewportProps {
 
 /**
  * Shared city viewport owning the single CityViewModel and single useMissionPlayback
- * controller so switching between Isometric (2.5D SVG) and 3D City (WebGL/R3F) never
+ * controller so switching between Isometric and 3D (Classic City only) never
  * restarts missions, skips pickup, resets progress, duplicates rAF loops, or refetches APIs.
+ *
+ * Expanded City renders the dedicated 25-junction Isometric digital twin; 3D mode is
+ * explicitly disabled for Expanded City during this phase to avoid incomplete 3D geometry.
  */
 export function CityViewport({
   map,
@@ -63,7 +67,7 @@ export function CityViewport({
       : 'WebGL is not supported on this device or browser.',
   );
 
-  // Single authoritative City View Model shared by both renderers
+  // Single authoritative City View Model shared by active renderers
   const vm = useMemo(
     () =>
       buildCityViewModel({
@@ -75,6 +79,15 @@ export function CityViewport({
       }),
     [map, scenario, emergencyDistrict, result, missionId],
   );
+
+  const isExpanded = vm.profile === 'expanded';
+
+  // Ensure switching to Expanded City always displays the complete Isometric digital twin
+  useEffect(() => {
+    if (isExpanded && renderMode === '3d') {
+      setRenderMode('isometric');
+    }
+  }, [isExpanded, renderMode]);
 
   // Single mission playback controller shared across renderer switches
   const playback = useMissionPlayback({
@@ -109,7 +122,15 @@ export function CityViewport({
     }
   }, []);
 
-  const isometricNode = (
+  const isometricNode = isExpanded ? (
+    <ExpandedCityMap
+      map={map}
+      vm={vm}
+      playback={playback}
+      onReplayMission={handleReplay}
+      simpleMode={simpleMode}
+    />
+  ) : (
     <SimMapPreview
       map={map}
       vm={vm}
@@ -119,7 +140,7 @@ export function CityViewport({
     />
   );
 
-  const showing3D = renderMode === '3d' && !webglFallback;
+  const showing3D = !isExpanded && renderMode === '3d' && !webglFallback;
 
   return (
     <div className="space-y-2.5">
@@ -127,7 +148,7 @@ export function CityViewport({
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold tracking-tight text-slate-200">
-            Interactive City View
+            {isExpanded ? 'Expanded City View' : 'Classic City View'}
           </span>
           {!simpleMode && (
             <span className="hidden rounded-full border border-slate-700/70 bg-slate-900/70 px-2 py-0.5 font-mono text-[10px] text-slate-400 sm:inline">
@@ -136,44 +157,57 @@ export function CityViewport({
           )}
         </div>
 
-        <div
-          className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-[#0a1220] p-0.5"
-          role="group"
-          aria-label="City visualization renderer"
-        >
-          <button
-            type="button"
-            onClick={() => setRenderMode('isometric')}
-            aria-pressed={renderMode === 'isometric'}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
-              renderMode === 'isometric'
-                ? 'bg-emerald-500/20 text-emerald-300'
-                : 'text-slate-400 hover:text-slate-200',
-            )}
+        <div className="flex items-center gap-2">
+          {isExpanded && (
+            <span className="hidden text-[10px] text-slate-500 lg:inline">
+              3D available for Classic City
+            </span>
+          )}
+          <div
+            className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-[#0a1220] p-0.5"
+            role="group"
+            aria-label="City visualization renderer"
           >
-            <Map className="h-3 w-3" />
-            Isometric
-          </button>
-          <button
-            type="button"
-            onClick={() => setRenderMode('3d')}
-            aria-pressed={renderMode === '3d'}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
-              renderMode === '3d'
-                ? 'bg-cyan-500/20 text-cyan-300'
-                : 'text-slate-400 hover:text-slate-200',
-            )}
-          >
-            <Box className="h-3 w-3" />
-            3D City
-          </button>
+            <button
+              type="button"
+              onClick={() => setRenderMode('isometric')}
+              aria-pressed={renderMode === 'isometric' || isExpanded}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
+                renderMode === 'isometric' || isExpanded
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'text-slate-400 hover:text-slate-200',
+              )}
+            >
+              <Map className="h-3 w-3" />
+              Isometric
+            </button>
+            <button
+              type="button"
+              disabled={isExpanded}
+              onClick={() => setRenderMode('3d')}
+              aria-pressed={!isExpanded && renderMode === '3d'}
+              title={
+                isExpanded
+                  ? '3D view is currently available for Classic City only. Expanded City uses the high-detail Isometric digital twin.'
+                  : 'Switch to optional WebGL 3D City view'
+              }
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40',
+                !isExpanded && renderMode === '3d'
+                  ? 'bg-cyan-500/20 text-cyan-300'
+                  : 'text-slate-400 hover:text-slate-200',
+              )}
+            >
+              <Box className="h-3 w-3" />
+              3D City
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Non-blocking WebGL fallback notice when user selects 3D City */}
-      {renderMode === '3d' && webglFallback && (
+      {/* Non-blocking WebGL fallback notice when user selects 3D City on Classic */}
+      {!isExpanded && renderMode === '3d' && webglFallback && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           <span className="inline-flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />

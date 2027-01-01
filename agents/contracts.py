@@ -1,9 +1,12 @@
 """
 Versioned Simulation Data Contract for AgentTown 2.0 (schema_version = "2.0").
 
-Covers ONLY the modern 9-junction agent simulator ("9-junction-agent-simulator").
+Covers ONLY the modern multi-agent city simulator profiles:
+  - "classic"  ("9-junction-agent-simulator")
+  - "expanded" ("25-junction-expanded-simulator")
+
 The legacy 4-junction live monitor model (city_data.py) is intentionally kept
-separate because overlapping road IDs (R2-R4) represent different edges.
+separate because overlapping road IDs represent different edges.
 
 All decision records capture deterministic rule-based Python logic only —
 no fabricated conversations, confidence scores, or LLM reasoning claims.
@@ -16,10 +19,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA_VERSION = "2.0"
 SOURCE_MODEL: Literal["9-junction-agent-simulator"] = "9-junction-agent-simulator"
+CityProfileId = Literal["classic", "expanded"]
+SourceModelId = Literal["9-junction-agent-simulator", "25-junction-expanded-simulator"]
 
 ActorId = Literal["emergency", "electricity", "traffic", "waste", "coordinator"]
 CrisisPreset = Literal["normal", "blackout", "closure", "both"]
-EmergencyDistrictId = Literal["north", "central", "south"]
+EmergencyDistrictId = Literal["north", "central", "south", "west", "east"]
 
 
 class JunctionNode(BaseModel):
@@ -34,31 +39,48 @@ class RoadEdge(BaseModel):
     end: str
     minutes: int = Field(ge=0)
     status: Literal["open", "closed"]
+    classification: str | None = None
+    district: str | None = None
+    has_signal: bool | None = None
 
 
 class DistrictInfo(BaseModel):
     id: EmergencyDistrictId
     label: str
     junction: str
+    junctions: list[str] = Field(default_factory=list)
+    roads: list[str] = Field(default_factory=list)
+    facilities: list[str] = Field(default_factory=list)
 
 
 class FacilityNode(BaseModel):
     id: str
-    kind: Literal["ambulance_station", "hospital"]
+    kind: Literal[
+        "ambulance_station",
+        "hospital",
+        "fire_station",
+        "power_substation",
+        "waste_facility",
+    ]
     name: str
     junction: str
     powered: bool
     backup_assigned: bool
+    district: str | None = None
+    operational_status: Literal["operational", "offline", "standby_future_agent"] = "operational"
+    dispatch_implemented: bool = True
 
 
 class CityGraph(BaseModel):
-    model_id: Literal["9-junction-agent-simulator"] = SOURCE_MODEL
+    model_id: SourceModelId = SOURCE_MODEL
+    profile: CityProfileId = "classic"
     junctions: list[JunctionNode]
     roads: list[RoadEdge]
     districts: list[DistrictInfo]
     facilities: list[FacilityNode]
     ambulance_base: str
     power_infrastructure: list[str]
+    signal_junctions: list[str] = Field(default_factory=list)
 
 
 class CrisisRecord(BaseModel):
@@ -72,12 +94,13 @@ class CrisisRecord(BaseModel):
 
 class ScenarioConfig(BaseModel):
     """
-    Validated input contract for the existing four crisis presets.
-    Rejects unknown/unsupported scenario fields explicitly (extra='forbid').
+    Validated input contract for the existing four crisis presets across
+    supported modern city profiles. Rejects unknown/unsupported fields (extra='forbid').
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    profile: CityProfileId = "classic"
     crisis: CrisisPreset = "normal"
     coordinated: bool = True
     emergency_location: EmergencyDistrictId = "central"
@@ -127,6 +150,7 @@ class AgentDecisionRecord(BaseModel):
     target_agent: ActorId | None = None
     decision_type: Literal[
         "emergency_dispatch",
+        "station_selection",
         "backup_request",
         "backup_allocation",
         "road_closure_check",
@@ -159,7 +183,8 @@ class SimulationMetrics(BaseModel):
 
 class CitySnapshot(BaseModel):
     schema_version: Literal["2.0"] = SCHEMA_VERSION
-    source_model: Literal["9-junction-agent-simulator"] = SOURCE_MODEL
+    source_model: SourceModelId = SOURCE_MODEL
+    profile: CityProfileId = "classic"
     graph: CityGraph
     crises: list[CrisisRecord]
     missions: list[EmergencyMission]

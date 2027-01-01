@@ -1,24 +1,26 @@
 from agents.base import AgentReport, CityContext
 from agents.emergency import EmergencyAgent
-from agents.map_data import AMBULANCE_BASE, PICKUP_MINUTES
 from agents.traffic import TrafficAgent
 
 
 class CityCoordinator:
     """
     Resolves competing backup-power requests during a blackout using city-wide
-    life-safety metrics rather than blindly powering North Hospital.
+    life-safety metrics rather than blindly powering the blackout-affected hospital.
 
     Decision rules (when context.blackout is True):
     1. Evaluate candidate backup allocations requested by agents:
-       - "North Hospital": keeps A3 powered, signals stay dark (+2m/road).
-       - "traffic signals": restores signals (0m delay), A3 remains unpowered
-         so only South Hospital (C3) can accept patients.
+       - Affected hospital name (e.g. "North Hospital" or "North Medical Center"):
+         keeps that hospital powered, signals stay dark (+2m/road).
+       - "traffic signals": restores signals (0m delay), affected hospital stays
+         unpowered so only remaining grid-powered hospitals can accept patients.
     2. For each candidate, compute the real two-stage emergency mission time:
-       stage1 (base -> patient) + PICKUP_MINUTES + best reachable powered hospital stage2.
+       best reachable station stage1 (station -> patient)
+       + profile.pickup_minutes
+       + best reachable powered hospital stage2 (patient -> hospital).
     3. Choose the reachable option with the lowest total mission time.
-       Deterministic tie-breaker: prefer "North Hospital" so both hospitals stay
-       operational when response times are equal.
+       Deterministic tie-breaker: prefer the affected hospital so maximum
+       hospital capacity stays online when response times are equal.
     """
 
     def resolve_backup(
@@ -40,9 +42,10 @@ class CityCoordinator:
             for report in proposals
         )
 
+        primary_hospital = context.profile.blackout_primary_hospital_name
         candidates: list[str] = []
         if hospital_requested:
-            candidates.append("North Hospital")
+            candidates.append(primary_hospital)
         if traffic_requested:
             candidates.append("traffic signals")
         if not candidates:
@@ -53,19 +56,15 @@ class CityCoordinator:
 
         evaluated: list[tuple[int, int, str]] = []
         for priority, target in enumerate(candidates):
-            stage1 = traffic_agent.find_route(
-                context.emergency_junction,
-                context,
-                target,
-                start=AMBULANCE_BASE,
-            )
-            if stage1 is None:
+            station_choice = emerg_agent.choose_station(context, target, traffic_agent)
+            if station_choice is None:
                 continue
+            _, stage1 = station_choice
             hospital_choice = emerg_agent.choose_hospital(context, target, traffic_agent)
             if hospital_choice is None:
                 continue
             _, _, stage2 = hospital_choice
-            total_minutes = stage1[2] + PICKUP_MINUTES + stage2[2]
+            total_minutes = stage1[2] + context.profile.pickup_minutes + stage2[2]
             evaluated.append((total_minutes, priority, target))
 
         if not evaluated:

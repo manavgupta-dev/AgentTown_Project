@@ -17,6 +17,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [apiState, setApiState] = useState<ConnectionState>('connecting');
+  const [simulatorSubtitle, setSimulatorSubtitle] = useState('9-junction map');
   const [refreshToken, setRefreshToken] = useState(0);
 
   const {
@@ -67,6 +68,7 @@ export function App() {
         onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        simulatorSubtitle={simulatorSubtitle}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -83,6 +85,7 @@ export function App() {
           {activeView === 'crisis-simulator' ? (
             <CrisisSimulatorView
               onConnectionChange={handleApiStateChange}
+              onCityMetaChange={setSimulatorSubtitle}
               refreshToken={refreshToken}
             />
           ) : (

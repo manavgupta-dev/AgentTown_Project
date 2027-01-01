@@ -1,9 +1,10 @@
 /**
  * Renderer-independent City View Model Adapter.
  *
- * Normalizes the existing 9-junction simulation backend responses
- * (GET /agents/map + POST /agents/run) into a clean domain structure shared by
- * the current 2.5D SVG isometric renderer and the future Three.js 3D renderer.
+ * Normalizes modern multi-agent simulation backend responses
+ * (GET /agents/map + POST /agents/run) across both city profiles:
+ *   - "classic"  (9 junctions, 12 roads)
+ *   - "expanded" (25 junctions, 40 roads)
  *
  * Strictly independent of SVG, Three.js, React, and browser animation APIs.
  * Never fabricates unsupported backend simulation state.
@@ -13,11 +14,14 @@ import type {
   AgentDecisionRecordContract,
   AgentMapResponse,
   AgentRunResponse,
+  CityProfileId,
   CrisisRecordContract,
   CrisisScenario,
   EmergencyDistrict,
   EmergencyMissionContract,
+  SimDistrict,
   SimulationMetricsContract,
+  SimulationSourceModel,
 } from '../types/city';
 
 export interface CityJunctionVM {
@@ -28,10 +32,14 @@ export interface CityJunctionVM {
   y: number;
   isAmbulanceBase: boolean;
   isHospital: boolean;
+  isFireStation: boolean;
+  isSubstation: boolean;
+  isWasteFacility: boolean;
   isPatientLocation: boolean;
   onStage1Route: boolean;
   onStage2Route: boolean;
   hasOutage: boolean;
+  hasSignal: boolean;
 }
 
 export interface CityRoadVM {
@@ -39,21 +47,57 @@ export interface CityRoadVM {
   start: string;
   end: string;
   minutes: number;
+  classification: string | null;
+  district: string | null;
   isClosed: boolean;
   isStage1Route: boolean;
   isStage2Route: boolean;
   /** True when the road is used on at least one active emergency leg. */
   isActiveRoute: boolean;
-  /** Waste truck state derived strictly from WasteAgent report (R10 only). */
+  /** Waste truck state derived strictly from WasteAgent report. */
   wasteState: 'none' | 'cleared' | 'blocked';
 }
 
 export interface CityHospitalVM {
+  id: string;
   name: string;
   junction: string;
+  district?: string;
   isDestination: boolean;
   isOutage: boolean;
   hasBackupPower: boolean;
+}
+
+export interface CityAmbulanceStationVM {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+  isSelectedDispatch: boolean;
+}
+
+export interface CityFireStationVM {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+  dispatchImplemented: boolean;
+}
+
+export interface CitySubstationVM {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+  isOutage: boolean;
+}
+
+export interface CityWasteFacilityVM {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+  roads: string[];
 }
 
 export interface CityMissionRouteVM {
@@ -66,6 +110,7 @@ export interface CityWasteVM {
   visible: boolean;
   cleared: boolean;
   roadId: string;
+  conflictRoadIds: string[];
   message: string;
 }
 
@@ -73,6 +118,7 @@ export interface CityCrisisVM {
   isBlackout: boolean;
   closedRoads: string[];
   backupTarget: string;
+  blackoutAffectedHospitals: string[];
   northHospitalBackedUp: boolean;
   northHospitalOutage: boolean;
 }
@@ -85,11 +131,18 @@ export interface DecorativeLayerHints {
 
 export interface CityViewModel {
   schemaVersion: string;
-  sourceModel: '9-junction-agent-simulator';
+  profile: CityProfileId;
+  sourceModel: SimulationSourceModel;
   missionId: number;
   junctions: CityJunctionVM[];
   roads: CityRoadVM[];
   hospitals: CityHospitalVM[];
+  ambulanceStations: CityAmbulanceStationVM[];
+  fireStations: CityFireStationVM[];
+  substations: CitySubstationVM[];
+  wasteFacilities: CityWasteFacilityVM[];
+  signalJunctions: string[];
+  districts: SimDistrict[];
   ambulanceBaseJunction: string;
   emergency: {
     district: EmergencyDistrict;
@@ -116,20 +169,13 @@ export interface CityViewModel {
   decorative: DecorativeLayerHints;
 }
 
-const DISTRICT_FALLBACK_JUNCTION: Record<EmergencyDistrict, string> = {
-  north: 'A2',
-  central: 'B2',
-  south: 'C2',
-};
-
 const DISTRICT_FALLBACK_LABEL: Record<EmergencyDistrict, string> = {
   north: 'North District',
   central: 'Central District',
   south: 'South District',
+  west: 'West District',
+  east: 'East District',
 };
-
-/** Road R10 is the backend's configured waste conflict road (agents/map_data.py). */
-const WASTE_ROAD_ID = 'R10';
 
 export function buildCityViewModel(params: {
   map: AgentMapResponse;
@@ -138,39 +184,72 @@ export function buildCityViewModel(params: {
   result: AgentRunResponse | null;
   missionId: number;
 }): CityViewModel {
-  const { map, scenario, emergencyDistrict, result, missionId } = params;
+  const { map, scenario, emergencyDistrict, missionId } = params;
+  const profile: CityProfileId = map.profile ?? 'classic';
+  const sourceModel: SimulationSourceModel =
+    map.source_model ??
+    (profile === 'expanded'
+      ? '25-junction-expanded-simulator'
+      : '9-junction-agent-simulator');
+
+  // Guard: never overlay a result produced for a different city profile
+  const result =
+    params.result && (params.result.profile ?? 'classic') === profile
+      ? params.result
+      : null;
 
   const isBlackout = result
     ? result.crisis === 'blackout' || result.crisis === 'both'
     : scenario === 'blackout' || scenario === 'both';
 
+  const defaultClosure = profile === 'expanded' ? ['R6', 'R10'] : ['R1'];
   const closedRoads = result
     ? result.closed_roads
     : scenario === 'closure' || scenario === 'both'
-      ? ['R1']
+      ? defaultClosure
       : [];
   const closedSet = new Set(closedRoads);
 
-  const backupTarget = result?.backup_target ?? 'none';
-  const northHospitalBackedUp = Boolean(
-    result && isBlackout && backupTarget === 'North Hospital',
+  const affectedHospitalJunctions = new Set(
+    map.blackout_affected_hospitals ?? (profile === 'expanded' ? ['A5'] : ['A3']),
   );
-  const northHospitalOutage = Boolean(
-    isBlackout && (!result || backupTarget !== 'North Hospital'),
+  const wasteBlockedRoads =
+    map.waste_blocked_roads ?? (profile === 'expanded' ? ['R15', 'R26'] : ['R10']);
+  const wasteBlockedSet = new Set(wasteBlockedRoads);
+
+  const primaryBlackoutHospital = map.hospitals.find((h) =>
+    affectedHospitalJunctions.has(h.junction),
+  );
+  const backupTarget = result?.backup_target ?? 'none';
+  const primaryBlackoutBackedUp = Boolean(
+    result &&
+      isBlackout &&
+      primaryBlackoutHospital &&
+      backupTarget === primaryBlackoutHospital.name,
+  );
+  const primaryBlackoutOutage = Boolean(
+    isBlackout &&
+      primaryBlackoutHospital &&
+      (!result || backupTarget !== primaryBlackoutHospital.name),
   );
 
   // Resolve emergency location from actual backend result or current UI preview
   const matchedLoc = map.emergency_locations?.find(
     (loc) => loc.district === emergencyDistrict,
   );
+  const fallbackLoc =
+    map.emergency_locations?.[0] ?? {
+      district: 'central' as EmergencyDistrict,
+      label: 'Central District',
+      junction: profile === 'expanded' ? 'C3' : 'B2',
+    };
+  const activeDistrict = result?.emergency?.district ?? matchedLoc?.district ?? fallbackLoc.district;
   const patientJunction =
-    result?.emergency?.junction ??
-    matchedLoc?.junction ??
-    DISTRICT_FALLBACK_JUNCTION[emergencyDistrict];
+    result?.emergency?.junction ?? matchedLoc?.junction ?? fallbackLoc.junction;
   const patientLabel =
     result?.emergency?.label ??
     matchedLoc?.label ??
-    DISTRICT_FALLBACK_LABEL[emergencyDistrict];
+    DISTRICT_FALLBACK_LABEL[activeDistrict];
 
   const primaryMission = result?.snapshot?.missions[0];
   const stage1Nodes =
@@ -190,51 +269,132 @@ export function buildCityViewModel(params: {
 
   // Derive waste truck status strictly from backend WasteAgent report
   const wasteReport = result?.agents.find((a) => a.id === 'waste');
+  const activeConflictRoads = (result?.route.roads ?? []).filter((rid) =>
+    wasteBlockedSet.has(rid),
+  );
   let waste: CityWasteVM = {
     visible: false,
     cleared: false,
-    roadId: WASTE_ROAD_ID,
+    roadId: wasteBlockedRoads[0] ?? 'R10',
+    conflictRoadIds: [],
     message: '',
   };
   if (result && wasteReport) {
     const msg = wasteReport.message.toLowerCase();
     if (msg.includes('obstruct') || msg.includes('remained on')) {
-      waste = { visible: true, cleared: false, roadId: WASTE_ROAD_ID, message: wasteReport.message };
+      waste = {
+        visible: true,
+        cleared: false,
+        roadId: activeConflictRoads[0] ?? wasteBlockedRoads[0] ?? 'R10',
+        conflictRoadIds:
+          activeConflictRoads.length > 0
+            ? activeConflictRoads
+            : [wasteBlockedRoads[0] ?? 'R10'],
+        message: wasteReport.message,
+      };
     } else if (msg.includes('pulled aside') || msg.includes('clear')) {
-      waste = { visible: true, cleared: true, roadId: WASTE_ROAD_ID, message: wasteReport.message };
+      waste = {
+        visible: true,
+        cleared: true,
+        roadId: activeConflictRoads[0] ?? wasteBlockedRoads[0] ?? 'R10',
+        conflictRoadIds:
+          activeConflictRoads.length > 0
+            ? activeConflictRoads
+            : [wasteBlockedRoads[0] ?? 'R10'],
+        message: wasteReport.message,
+      };
     }
   }
 
+  const dispatchJunction = result?.station?.junction ?? map.ambulance_base;
+  const stationList =
+    map.ambulance_stations && map.ambulance_stations.length > 0
+      ? map.ambulance_stations
+      : [
+          {
+            id: `station-${map.ambulance_base.toLowerCase()}`,
+            name: 'Ambulance Station',
+            junction: map.ambulance_base,
+          },
+        ];
+  const ambulanceStations: CityAmbulanceStationVM[] = stationList.map((st) => ({
+    id: st.id,
+    name: st.name,
+    junction: st.junction,
+    district: st.district,
+    isSelectedDispatch: st.junction === dispatchJunction,
+  }));
+
+  const fireStations: CityFireStationVM[] = (map.fire_stations ?? []).map((fs) => ({
+    id: fs.id,
+    name: fs.name,
+    junction: fs.junction,
+    district: fs.district,
+    dispatchImplemented: Boolean(fs.dispatch_implemented),
+  }));
+
+  const substations: CitySubstationVM[] = (map.power_substations ?? []).map(
+    (sub, idx) => ({
+      id: sub.id,
+      name: sub.name,
+      junction: sub.junction,
+      district: sub.district,
+      isOutage: isBlackout && idx === 0 && !primaryBlackoutBackedUp,
+    }),
+  );
+
+  const wasteFacilities: CityWasteFacilityVM[] = (map.waste_facilities ?? []).map(
+    (wf) => ({
+      id: wf.id,
+      name: wf.name,
+      junction: wf.junction,
+      district: wf.district,
+      roads: wf.roads ?? [],
+    }),
+  );
+
+  const signalJunctions = map.signal_junctions ?? ['A2', 'B1', 'B2', 'B3', 'C2'];
+  const signalSet = new Set(signalJunctions);
   const hospitalJunctions = new Set(map.hospitals.map((h) => h.junction));
+  const stationJunctions = new Set(ambulanceStations.map((s) => s.junction));
+  const fireJunctions = new Set(fireStations.map((f) => f.junction));
+  const subJunctions = new Set(substations.map((s) => s.junction));
+  const wasteFacJunctions = new Set(wasteFacilities.map((w) => w.junction));
 
   const junctions: CityJunctionVM[] = map.junctions.map((j) => ({
     id: j.id,
     x: j.x,
     y: j.y,
-    isAmbulanceBase: j.id === map.ambulance_base,
+    isAmbulanceBase: stationJunctions.has(j.id),
     isHospital: hospitalJunctions.has(j.id),
+    isFireStation: fireJunctions.has(j.id),
+    isSubstation: subJunctions.has(j.id),
+    isWasteFacility: wasteFacJunctions.has(j.id),
     isPatientLocation: j.id === patientJunction,
     onStage1Route: stage1NodeSet.has(j.id),
     onStage2Route: stage2NodeSet.has(j.id),
-    hasOutage: northHospitalOutage && j.id === 'A3',
+    hasOutage: primaryBlackoutOutage && affectedHospitalJunctions.has(j.id),
+    hasSignal: signalSet.has(j.id),
   }));
 
   const roads: CityRoadVM[] = map.roads.map((r) => {
     const isStage1 = stage1RoadSet.has(r.id);
     const isStage2 = stage2RoadSet.has(r.id);
     const isClosed = closedSet.has(r.id);
-    const wasteState: CityRoadVM['wasteState'] =
-      waste.visible && r.id === waste.roadId
-        ? waste.cleared
-          ? 'cleared'
-          : 'blocked'
-        : 'none';
+    const isWasteRoad = waste.visible && waste.conflictRoadIds.includes(r.id);
+    const wasteState: CityRoadVM['wasteState'] = isWasteRoad
+      ? waste.cleared
+        ? 'cleared'
+        : 'blocked'
+      : 'none';
 
     return {
       id: r.id,
       start: r.start,
       end: r.end,
       minutes: r.minutes,
+      classification: r.classification ?? null,
+      district: r.district ?? null,
       isClosed,
       isStage1Route: isStage1,
       isStage2Route: isStage2,
@@ -243,24 +403,38 @@ export function buildCityViewModel(params: {
     };
   });
 
-  const hospitals: CityHospitalVM[] = map.hospitals.map((h) => ({
-    name: h.name,
-    junction: h.junction,
-    isDestination: result?.destination.junction === h.junction,
-    isOutage: h.junction === 'A3' && northHospitalOutage,
-    hasBackupPower: h.junction === 'A3' && northHospitalBackedUp,
-  }));
+  const hospitals: CityHospitalVM[] = map.hospitals.map((h) => {
+    const affected = affectedHospitalJunctions.has(h.junction);
+    const backedUp = isBlackout && affected && backupTarget === h.name;
+    const outage = isBlackout && affected && (!result || backupTarget !== h.name);
+    return {
+      id: h.id ?? `hospital-${h.junction.toLowerCase()}`,
+      name: h.name,
+      junction: h.junction,
+      district: h.district,
+      isDestination: result?.destination.junction === h.junction,
+      isOutage: outage,
+      hasBackupPower: backedUp,
+    };
+  });
 
   return {
-    schemaVersion: result?.snapshot?.schema_version ?? map.schema_version ?? '1.0',
-    sourceModel: '9-junction-agent-simulator',
+    schemaVersion: result?.snapshot?.schema_version ?? map.schema_version ?? '2.0',
+    profile,
+    sourceModel,
     missionId,
     junctions,
     roads,
     hospitals,
-    ambulanceBaseJunction: map.ambulance_base,
+    ambulanceStations,
+    fireStations,
+    substations,
+    wasteFacilities,
+    signalJunctions,
+    districts: map.districts ?? [],
+    ambulanceBaseJunction: dispatchJunction,
     emergency: {
-      district: result?.emergency?.district ?? emergencyDistrict,
+      district: activeDistrict,
       junction: patientJunction,
       label: patientLabel,
     },
@@ -293,16 +467,20 @@ export function buildCityViewModel(params: {
       isBlackout,
       closedRoads,
       backupTarget,
-      northHospitalBackedUp,
-      northHospitalOutage,
+      blackoutAffectedHospitals: Array.from(affectedHospitalJunctions),
+      northHospitalBackedUp: primaryBlackoutBackedUp,
+      northHospitalOutage: primaryBlackoutOutage,
     },
     waste,
     decorative: {
-      // Visual-only ambient cars exclude closed roads and waste-conflict R10
       ambientTrafficRoadIds: roads
-        .filter((r) => !r.isClosed && r.id !== WASTE_ROAD_ID)
+        .filter((r) => !r.isClosed && !wasteBlockedSet.has(r.id))
         .map((r) => r.id),
-      districtNames: ['NORTH DISTRICT', 'SOUTH DISTRICT'],
+      districtNames:
+        map.districts?.map((d) => d.label.toUpperCase()) ?? [
+          'NORTH DISTRICT',
+          'SOUTH DISTRICT',
+        ],
     },
   };
 }

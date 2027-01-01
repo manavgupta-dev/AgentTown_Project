@@ -1,7 +1,6 @@
 from heapq import heappop, heappush
 
 from agents.base import Agent, AgentReport, CityContext
-from agents.map_data import AMBULANCE_BASE, ROADS
 
 
 class TrafficAgent(Agent):
@@ -29,11 +28,13 @@ class TrafficAgent(Agent):
         destination: str,
         context: CityContext,
         backup_target: str,
-        start: str = AMBULANCE_BASE,
+        start: str | None = None,
     ) -> tuple[list[str], list[str], int] | None:
-        distances = {start: 0}
+        origin = start if start is not None else context.profile.ambulance_base
+        roads = context.profile.roads
+        distances = {origin: 0}
         previous: dict[str, tuple[str, str]] = {}
-        queue: list[tuple[int, str]] = [(0, start)]
+        queue: list[tuple[int, str]] = [(0, origin)]
 
         while queue:
             distance, junction = heappop(queue)
@@ -42,7 +43,7 @@ class TrafficAgent(Agent):
             if junction == destination:
                 break
 
-            for road in ROADS:
+            for road in roads:
                 if road["id"] in context.closed_roads:
                     continue
                 if road["start"] == junction:
@@ -69,7 +70,7 @@ class TrafficAgent(Agent):
         junctions = [destination]
         road_ids = []
         current = destination
-        while current != start:
+        while current != origin:
             parent, road_id = previous[current]
             road_ids.append(road_id)
             junctions.append(parent)

@@ -2,6 +2,7 @@ import type {
   AgentMapResponse,
   AgentRunRequest,
   AgentRunResponse,
+  CityProfileId,
   LegacyCityResponse,
   LegacyClosedRoadsResponse,
   LegacyDecisionRequest,
@@ -94,9 +95,16 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 /* -------------------------------------------------------------------------- */
 
 export const agentApi = {
-  /** GET /agents/map */
-  getMap(signal?: AbortSignal): Promise<AgentMapResponse> {
-    return requestJson<AgentMapResponse>('/agents/map', { signal });
+  /** GET /agents/map (defaults to classic profile when omitted) */
+  getMap(
+    profile: CityProfileId = 'classic',
+    signal?: AbortSignal,
+  ): Promise<AgentMapResponse> {
+    const query =
+      profile === 'classic'
+        ? ''
+        : `?profile=${encodeURIComponent(profile)}`;
+    return requestJson<AgentMapResponse>(`/agents/map${query}`, { signal });
   },
 
   /** POST /agents/run */

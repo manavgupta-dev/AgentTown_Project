@@ -2,24 +2,48 @@
  * STRICTLY SEPARATED DOMAIN TYPES
  *
  * AgentTown's FastAPI backend exposes two distinct city models:
- *  1. Agent Simulation Model (9 junctions, 12 roads): /agents/map, /agents/run
+ *  1. Modern Agent Simulation Models (/agents/map, /agents/run):
+ *     - "classic":  9 junctions, 12 roads ("9-junction-agent-simulator")
+ *     - "expanded": 25 junctions, 40 roads ("25-junction-expanded-simulator")
  *  2. Legacy Live City Model (4 junctions, 4 roads): /city, /route, /close, /open,
  *     /traffic, /power, /reset, /decision, /ws
  *
- * Never import or combine types from one model into the other's UI state.
+ * Never import or combine types from the legacy model into modern simulator UI state.
  */
 
 /* -------------------------------------------------------------------------- */
-/*  A. AI Crisis Simulator Types (9-Junction Model — /agents/*)               */
+/*  A. AI Crisis Simulator Types (Classic & Expanded Profiles — /agents/*)    */
 /* -------------------------------------------------------------------------- */
+
+export type CityProfileId = 'classic' | 'expanded';
 
 export type CrisisScenario = 'normal' | 'blackout' | 'closure' | 'both';
 
-export type EmergencyDistrict = 'north' | 'central' | 'south';
+export type EmergencyDistrict = 'north' | 'central' | 'south' | 'west' | 'east';
 
 export type AgentId = 'emergency' | 'electricity' | 'traffic' | 'waste';
 
 export type AgentStatus = 'READY' | 'DECIDING' | 'DONE' | 'ERROR';
+
+export type SimulationActorId = AgentId | 'coordinator';
+
+export type SimulationSourceModel =
+  | '9-junction-agent-simulator'
+  | '25-junction-expanded-simulator';
+
+export interface CityProfileSummary {
+  id: CityProfileId;
+  label: string;
+  description: string;
+  junction_count: number;
+  road_count: number;
+  hospital_count: number;
+  ambulance_station_count: number;
+  fire_station_count: number;
+  substation_count: number;
+  waste_facility_count: number;
+  signal_count: number;
+}
 
 export interface SimEmergencyLocation {
   district: EmergencyDistrict;
@@ -44,16 +68,57 @@ export interface SimRoad {
   start: string;
   end: string;
   minutes: number;
+  classification?: string | null;
+  district?: string | null;
+  has_signal?: boolean | null;
 }
 
 export interface SimHospital {
+  id?: string;
   name: string;
   junction: string;
+  district?: string;
 }
 
-export type SimulationActorId = AgentId | 'coordinator';
+export interface SimAmbulanceStation {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+}
 
-export type SimulationSourceModel = '9-junction-agent-simulator';
+export interface SimFireStation {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+  operational_status?: 'standby_future_agent';
+  dispatch_implemented?: boolean;
+}
+
+export interface SimSubstation {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+}
+
+export interface SimWasteFacility {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string;
+  roads?: string[];
+}
+
+export interface SimDistrict {
+  id: EmergencyDistrict;
+  label: string;
+  junction: string;
+  junctions?: string[];
+  roads?: string[];
+  facilities?: string[];
+}
 
 export interface ContractRoadEdge extends SimRoad {
   status: 'open' | 'closed';
@@ -61,25 +126,31 @@ export interface ContractRoadEdge extends SimRoad {
 
 export interface ContractFacilityNode {
   id: string;
-  kind: 'ambulance_station' | 'hospital';
+  kind:
+    | 'ambulance_station'
+    | 'hospital'
+    | 'fire_station'
+    | 'power_substation'
+    | 'waste_facility';
   name: string;
   junction: string;
   powered: boolean;
   backup_assigned: boolean;
+  district?: string | null;
+  operational_status?: 'operational' | 'offline' | 'standby_future_agent';
+  dispatch_implemented?: boolean;
 }
 
 export interface CityGraphContract {
   model_id: SimulationSourceModel;
+  profile?: CityProfileId;
   junctions: SimJunction[];
   roads: ContractRoadEdge[];
-  districts: Array<{
-    id: EmergencyDistrict;
-    label: string;
-    junction: string;
-  }>;
+  districts: SimDistrict[];
   facilities: ContractFacilityNode[];
   ambulance_base: string;
   power_infrastructure: string[];
+  signal_junctions?: string[];
 }
 
 export interface CrisisRecordContract {
@@ -129,6 +200,7 @@ export interface AgentDecisionRecordContract {
   target_agent: SimulationActorId | null;
   decision_type:
     | 'emergency_dispatch'
+    | 'station_selection'
     | 'backup_request'
     | 'backup_allocation'
     | 'road_closure_check'
@@ -161,6 +233,7 @@ export interface SimulationMetricsContract {
 export interface CitySnapshotContract {
   schema_version: '2.0';
   source_model: SimulationSourceModel;
+  profile?: CityProfileId;
   graph: CityGraphContract;
   crises: CrisisRecordContract[];
   missions: EmergencyMissionContract[];
@@ -171,18 +244,30 @@ export interface CitySnapshotContract {
 /** Response from GET /agents/map */
 export interface AgentMapResponse {
   schema_version?: string;
+  profile?: CityProfileId;
+  profile_label?: string;
   source_model?: SimulationSourceModel;
+  available_profiles?: CityProfileSummary[];
   junctions: SimJunction[];
   roads: SimRoad[];
   hospitals: SimHospital[];
   ambulance_base: string;
+  ambulance_stations?: SimAmbulanceStation[];
+  fire_stations?: SimFireStation[];
+  power_substations?: SimSubstation[];
+  waste_facilities?: SimWasteFacility[];
+  signal_junctions?: string[];
+  districts?: SimDistrict[];
   emergency_locations?: SimEmergencyLocation[];
   default_emergency_district?: EmergencyDistrict;
+  blackout_affected_hospitals?: string[];
+  waste_blocked_roads?: string[];
   pickup_minutes?: number;
 }
 
 /** Request body for POST /agents/run */
 export interface AgentRunRequest {
+  profile?: CityProfileId;
   crisis: CrisisScenario;
   coordinated: boolean;
   emergency_location?: EmergencyDistrict;
@@ -205,6 +290,7 @@ export interface SimulationEvent {
 /** Response from POST /agents/run */
 export interface AgentRunResponse {
   schema_version?: string;
+  profile?: CityProfileId;
   source_model?: SimulationSourceModel;
   crisis: CrisisScenario;
   coordinated: boolean;
@@ -214,6 +300,11 @@ export interface AgentRunResponse {
     district: EmergencyDistrict;
     junction: string;
     label: string;
+  };
+  station?: {
+    id: string;
+    name: string;
+    junction: string;
   };
   destination: {
     junction: string;
