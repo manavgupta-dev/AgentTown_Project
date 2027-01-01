@@ -1,4 +1,5 @@
-fastapi
-uvicorn
-networkx
-websockets
+fastapi>=0.110,<1
+uvicorn>=0.27,<1
+networkx>=3.2,<4
+websockets>=12,<18
+pydantic>=2.6,<3

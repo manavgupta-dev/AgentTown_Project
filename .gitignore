@@ -15,6 +15,15 @@ frontend/.vite/
 .env.*
 !.env.example
 
+# Logs, caches & temporary diagnostics
+logs/
+*.log
+tmp/
+*.tmp
+*.bak
+.pytest_cache/
+screenshots/
+
 # Editor & OS files
 .DS_Store
 Thumbs.db

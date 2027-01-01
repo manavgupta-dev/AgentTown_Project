@@ -56,10 +56,28 @@ function formatApiDetail(payload: unknown, status: number): string {
   return `Request failed with HTTP ${status}.`;
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Centralized API & WebSocket Base URL Configuration                        */
+/* -------------------------------------------------------------------------- */
+
+const RAW_API_URL = (import.meta.env.VITE_API_URL ?? '').trim();
+
+/** Normalized HTTP base URL without trailing slash (empty uses local Vite proxy). */
+export function resolveApiBaseUrl(raw: string = RAW_API_URL): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+
+export function buildApiUrl(path: string, base: string = API_BASE_URL): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetch(buildApiUrl(url), {
       ...init,
       headers: {
         Accept: 'application/json',
@@ -179,8 +197,18 @@ export const legacyCityApi = {
   },
 };
 
-/** Resolve proxied WebSocket URL for WS /ws */
-export function getCityWebSocketUrl(): string {
+/** Resolve WebSocket URL for WS /ws (https->wss, http->ws, or local Vite proxy). */
+export function getCityWebSocketUrl(base: string = API_BASE_URL): string {
+  if (base) {
+    try {
+      const parsed = new URL(base);
+      const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      const basePath = parsed.pathname.replace(/\/+$/, '');
+      return `${wsProtocol}//${parsed.host}${basePath}/ws`;
+    } catch {
+      // Fall back to same-origin when base is not an absolute URL
+    }
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/ws`;
 }

@@ -1002,5 +1002,36 @@ class Phase20FinalIntelligenceTests(unittest.TestCase):
         self.assertGreater(normal_hosp["score"], 0.0)
 
 
+class DeploymentReadinessTests(unittest.TestCase):
+    def test_health_endpoint_returns_ok(self):
+        from server import health_check
+
+        payload = health_check()
+        self.assertEqual(payload, {"status": "ok", "service": "agenttown-api"})
+
+    def test_allowed_origins_env_handling_and_wildcard_rejected(self):
+        import os
+        from unittest.mock import patch
+        from server import DEFAULT_ALLOWED_ORIGINS, get_allowed_origins
+
+        with patch.dict(os.environ, {"ALLOWED_ORIGINS": ""}, clear=False):
+            self.assertEqual(get_allowed_origins(), DEFAULT_ALLOWED_ORIGINS)
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALLOWED_ORIGINS": "https://example.vercel.app/, *, https://preview.vercel.app, https://example.vercel.app"
+            },
+            clear=False,
+        ):
+            origins = get_allowed_origins()
+            self.assertIn("https://example.vercel.app", origins)
+            self.assertIn("https://preview.vercel.app", origins)
+            self.assertNotIn("*", origins)
+            self.assertEqual(origins.count("https://example.vercel.app"), 1)
+            for dev_origin in DEFAULT_ALLOWED_ORIGINS:
+                self.assertIn(dev_origin, origins)
+
+
 if __name__ == "__main__":
     unittest.main()

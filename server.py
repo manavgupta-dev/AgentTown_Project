@@ -1,3 +1,4 @@
+import os
 import networkx as nx
 import asyncio
 from pathlib import Path
@@ -21,6 +22,11 @@ app = FastAPI()
 class AgentRunRequest(ScenarioConfig):
     """Backward-compatible alias of the versioned ScenarioConfig contract."""
     pass
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok", "service": "agenttown-api"}
 
 
 @app.get("/")
@@ -121,14 +127,33 @@ async def live_city(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
 
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:3000",
+]
+
+
+def get_allowed_origins() -> list[str]:
+    """Build CORS allow-list from defaults + comma-separated ALLOWED_ORIGINS env var.
+
+    Trailing slashes are stripped to match browser Origin headers. Wildcard '*'
+    is ignored to prevent unrestricted production CORS.
+    """
+    raw = os.getenv("ALLOWED_ORIGINS", "")
+    merged = list(DEFAULT_ALLOWED_ORIGINS)
+    if raw.strip():
+        for entry in raw.split(","):
+            origin = entry.strip().rstrip("/")
+            if origin and origin != "*" and origin not in merged:
+                merged.append(origin)
+    return merged
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=get_allowed_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
