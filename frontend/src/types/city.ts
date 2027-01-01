@@ -17,7 +17,50 @@
 
 export type CityProfileId = 'classic' | 'expanded';
 
-export type CrisisScenario = 'normal' | 'blackout' | 'closure' | 'both';
+export type CrisisScenario =
+  | 'normal'
+  | 'blackout'
+  | 'closure'
+  | 'both'
+  | 'traffic_congestion'
+  | 'urban_flooding'
+  | 'building_fire'
+  | 'hospital_overcapacity'
+  | 'waste_crisis'
+  | 'citywide_disaster';
+
+export type HazardType =
+  | 'road_closure'
+  | 'blackout'
+  | 'traffic_congestion'
+  | 'urban_flooding'
+  | 'building_fire'
+  | 'hospital_overcapacity'
+  | 'waste_crisis';
+
+export type CrisisSeverity = 'none' | 'low' | 'medium' | 'high' | 'critical';
+
+export interface CrisisDefinition {
+  id: CrisisScenario;
+  label: string;
+  short_description: string;
+  group: 'basic' | 'advanced';
+  severity: CrisisSeverity;
+  hazard_types: HazardType[];
+  affected_districts: string[];
+  blackout: boolean;
+  closed_roads: string[];
+  flood_closed_roads: string[];
+  congestion_delays: Record<string, number>;
+  flood_delays: Record<string, number>;
+  unavailable_hospitals: string[];
+  waste_conflict_roads: string[];
+  waste_delay_minutes: number;
+  fire_junction: string | null;
+  fire_label: string | null;
+  traffic_mitigation_enabled: boolean;
+  affected_roads: string[];
+}
 
 export type EmergencyDistrict = 'north' | 'central' | 'south' | 'west' | 'east';
 
@@ -155,8 +198,8 @@ export interface CityGraphContract {
 
 export interface CrisisRecordContract {
   id: string;
-  type: 'blackout' | 'road_closure';
-  severity: 'low' | 'medium' | 'high';
+  type: HazardType;
+  severity: 'low' | 'medium' | 'high' | 'critical';
   affected_roads: string[];
   affected_junctions: string[];
   description: string;
@@ -204,6 +247,9 @@ export interface AgentDecisionRecordContract {
     | 'backup_request'
     | 'backup_allocation'
     | 'road_closure_check'
+    | 'congestion_mitigation'
+    | 'flood_check'
+    | 'fire_hazard_check'
     | 'route_calculation'
     | 'hospital_selection'
     | 'waste_corridor'
@@ -224,10 +270,11 @@ export interface SimulationMetricsContract {
   powered_hospitals_count: number;
   total_hospitals_count: number;
   waste_delay_minutes: number;
-  response_minutes: number;
-  pickup_minutes: number;
-  transport_minutes: number;
-  total_mission_minutes: number;
+  response_minutes: number | null;
+  pickup_minutes: number | null;
+  transport_minutes: number | null;
+  total_mission_minutes: number | null;
+  mission_status?: 'succeeded' | 'failed';
 }
 
 export interface CitySnapshotContract {
@@ -263,6 +310,7 @@ export interface AgentMapResponse {
   blackout_affected_hospitals?: string[];
   waste_blocked_roads?: string[];
   pickup_minutes?: number;
+  available_crises?: CrisisDefinition[];
 }
 
 /** Request body for POST /agents/run */
@@ -293,8 +341,19 @@ export interface AgentRunResponse {
   profile?: CityProfileId;
   source_model?: SimulationSourceModel;
   crisis: CrisisScenario;
+  crisis_meta?: CrisisDefinition;
+  mission_status?: 'succeeded' | 'failed';
+  failure_reason?: string | null;
   coordinated: boolean;
   closed_roads: string[];
+  flood_closed_roads?: string[];
+  congestion_delays?: Record<string, number>;
+  flood_delays?: Record<string, number>;
+  unavailable_hospitals?: string[];
+  fire_incident?: { junction: string; label: string } | null;
+  traffic_mitigation_active?: boolean;
+  applied_interventions?: string[];
+  unresolved_hazards?: string[];
   backup_target: string;
   emergency?: {
     district: EmergencyDistrict;
@@ -305,11 +364,11 @@ export interface AgentRunResponse {
     id: string;
     name: string;
     junction: string;
-  };
+  } | null;
   destination: {
     junction: string;
     hospital: string;
-  };
+  } | null;
   route: {
     nodes: string[];
     roads: string[];
@@ -317,13 +376,13 @@ export interface AgentRunResponse {
   mission?: {
     stage1: MissionStage;
     stage2: MissionStage;
-  };
-  response_minutes?: number;
-  pickup_minutes?: number;
-  transport_minutes?: number;
+  } | null;
+  response_minutes?: number | null;
+  pickup_minutes?: number | null;
+  transport_minutes?: number | null;
   waste_delay_minutes?: number;
   waste_delay_stage?: 'stage1' | 'stage2' | 'none';
-  arrival_minutes: number;
+  arrival_minutes: number | null;
   agents: AgentReport[];
   events: SimulationEvent[];
   summary: string;

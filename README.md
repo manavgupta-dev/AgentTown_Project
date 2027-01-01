@@ -108,16 +108,35 @@ Waste delay (`+3 min` on `R10` when Teamwork is OFF) is counted **at most once**
 
 ---
 
-## Crisis Scenarios
+## Crisis Scenarios (10 Presets)
 
-| Scenario Key | UI Label | Condition |
+All 10 crisis presets are defined centrally in `agents/crises.py` and exposed through `GET /agents/map` (`available_crises[]`). Effective open-road routing cost is strictly additive and non-negative:
+
+```text
+effective_road_cost(r) = base_minutes(r) + signal_delay(r) + effective_congestion(r) + partial_flood_delay(r)
+```
+
+Waste conflict delays are evaluated **once** across the combined mission corridor (`stage1 ∪ stage2`).
+
+### Basic Operations (4)
+| Scenario Key | UI Label | Classic (`9J`) | Expanded (`25J`) |
+|---|---|---|---|
+| `normal` | Normal Operations | All roads open, grid stable | All roads open, grid stable |
+| `closure` | Road Closure | `R1` closed | `R6`, `R10` closed |
+| `blackout` | Power Failure | North District outage (`A3`) | North Substation (`A4`) outage (`A5`) |
+| `both` | Combined Emergency | Outage + `R1` closed | Outage + `R6`, `R10` closed |
+
+### Advanced Crises (6)
+| Scenario Key | UI Label | Description & Teamwork Effect |
 |---|---|---|
-| `normal` | Normal Operations | All roads open, grid stable |
-| `closure` | Road Closure | Road `R1` closed (barricaded & excluded from routing) |
-| `blackout` | Power Failure | North District blackout; 1 mobile backup unit available |
-| `both` | Combined Emergency | North District blackout + `R1` closed |
+| `traffic_congestion` | Heavy Traffic Congestion | Additive congestion delays on main arteries; Teamwork ON eases congestion by `-2 min/road` (floor `0`). |
+| `urban_flooding` | Urban Flooding | Severely flooded roads fully closed; partially flooded roads carry additive delay penalties. |
+| `building_fire` | Building Fire | Valid incident location (`B2` Classic / `B3` Expanded) with closed safety perimeter roads and smoke delay. *No fire suppression agent yet.* |
+| `hospital_overcapacity` | Hospital Overcapacity | Scenario-level admission diversion (`A3` Classic / `C4` Expanded marked `FULL`), excluding the hospital with a structured rejection reason. *No bed counts yet.* |
+| `waste_crisis` | Waste Collection Crisis | Multiple truck corridor conflicts (`+4 min` once when uncoordinated; cleared to `0 min` when Teamwork ON). |
+| `citywide_disaster` | Citywide Disaster | Compound multi-hazard preset combining blackout, road closure, flood, fire, overcapacity hospital, congestion, and waste conflicts. |
 
-Each scenario can be run at **North District (`A2`)**, **Central District (`B2`)**, or **South District (`C2`)**, with **Agent Teamwork ON** (coordinated) or **OFF** (independent).
+Unreachable patients or zero eligible hospitals return an honest structured failure response (`mission_status: "failed"`, `arrival_minutes: null`, `destination: null`, `failure_reason`).
 
 ---
 

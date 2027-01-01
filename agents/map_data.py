@@ -450,4 +450,11 @@ def get_city_map(profile_id: str = DEFAULT_CITY_PROFILE) -> dict:
         "blackout_affected_hospitals": sorted(profile.blackout_affected_hospitals),
         "waste_blocked_roads": sorted(profile.waste_blocked_roads),
         "pickup_minutes": profile.pickup_minutes,
+        "available_crises": _list_crises_safe(profile),
     }
+
+
+def _list_crises_safe(profile: CityProfile) -> list[dict]:
+    from agents.crises import list_public_crises
+
+    return list_public_crises(profile)

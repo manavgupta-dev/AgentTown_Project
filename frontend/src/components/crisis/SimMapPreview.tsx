@@ -574,6 +574,10 @@ export function SimMapPreview({
                 const b = layout.junctionPoints[road.end];
                 if (!a || !b) return null;
 
+                const roadVM = vm.roads.find((rv) => rv.id === road.id);
+                const isFloodClosed = Boolean(roadVM?.isFloodClosed);
+                const floodDelay = roadVM?.floodDelay ?? 0;
+                const congDelay = roadVM?.congestionDelay ?? 0;
                 const isClosed = activeClosedRoads.has(road.id);
                 const isStage1 = stage1Roads.has(road.id);
                 const isStage2 = stage2Roads.has(road.id);
@@ -635,7 +639,21 @@ export function SimMapPreview({
                       y1={a.y}
                       x2={b.x}
                       y2={b.y}
-                      stroke={isClosed ? '#5c0c24' : isStage2 ? '#047857' : isStage1 ? '#0e7490' : '#2a3d56'}
+                      stroke={
+                        isFloodClosed
+                          ? '#0284c7'
+                          : isClosed
+                            ? '#5c0c24'
+                            : isStage2
+                              ? '#047857'
+                              : isStage1
+                                ? '#0e7490'
+                                : floodDelay > 0
+                                  ? '#0369a1'
+                                  : congDelay > 0
+                                    ? '#b45309'
+                                    : '#2a3d56'
+                      }
                       strokeWidth={30}
                       strokeLinecap="round"
                     />
@@ -655,7 +673,19 @@ export function SimMapPreview({
                       y1={a.y + uy * 26}
                       x2={b.x - ux * 26}
                       y2={b.y - uy * 26}
-                      stroke={isClosed ? '#fb7185' : isRoute ? routeDashColor : '#64748b'}
+                      stroke={
+                        isFloodClosed
+                          ? '#38bdf8'
+                          : isClosed
+                            ? '#fb7185'
+                            : isRoute
+                              ? routeDashColor
+                              : floodDelay > 0
+                                ? '#38bdf8'
+                                : congDelay > 0
+                                  ? '#fbbf24'
+                                  : '#64748b'
+                      }
                       strokeWidth={isRoute ? 2.6 : 1.7}
                       strokeDasharray={isClosed ? '5 7' : '7 7'}
                       opacity={isRoute ? 1 : 0.85}
@@ -1218,6 +1248,66 @@ export function SimMapPreview({
                 onHover={handleHover}
                 onLeave={handleLeave}
               />
+            )}
+
+            {/* Classic City Building Fire Hazard Marker (Phase 17) */}
+            {vm.crisis.fireIncident && (() => {
+              const fpt = layout.junctionPoints[vm.crisis.fireIncident.junction];
+              if (!fpt) return null;
+              return (
+                <g
+                  transform={`translate(${fpt.x + 28}, ${fpt.y - 16})`}
+                  className="cursor-pointer"
+                  onMouseMove={(e) =>
+                    handleHover(
+                      {
+                        title: vm.crisis.fireIncident!.label,
+                        badge: 'FIRE HAZARD',
+                        badgeTone: 'amber',
+                        lines: [
+                          `Junction: ${vm.crisis.fireIncident!.junction}`,
+                          'Safety restrictions active; no fire suppression agent yet',
+                        ],
+                      },
+                      e,
+                    )
+                  }
+                  onMouseLeave={handleLeave}
+                >
+                  <ellipse cx={0} cy={14} rx={24} ry={12} fill="rgba(249,115,22,0.22)" stroke="#fb923c" strokeWidth={1.3} strokeDasharray="3 3" />
+                  <path d="M 0,-12 C 6,-5 9,1 7,7 C 5,11 -5,11 -7,7 C -9,1 -6,-5 0,-12 Z" fill="#f97316" stroke="#fed7aa" strokeWidth={1} />
+                  <path d="M 0,-5 C 3,0 4,3 3,6 C 2,8 -2,8 -3,6 C -4,3 -3,0 0,-5 Z" fill="#fde047" />
+                </g>
+              );
+            })()}
+
+            {/* Overcapacity Hospital FULL Badge (Phase 17) */}
+            {vm.hospitals
+              .filter((h) => h.isUnavailable)
+              .map((h) => {
+                const hp = layout.junctionPoints[h.junction];
+                if (!hp) return null;
+                return (
+                  <g key={`full-${h.junction}`} transform={`translate(${hp.x + 18}, ${hp.y - 84})`} pointerEvents="none">
+                    <rect x={-26} y={-8} width={52} height={15} rx={7.5} fill="rgba(134,25,143,0.95)" stroke="#e879f9" strokeWidth={1} />
+                    <text y={2.5} textAnchor="middle" fill="#fae8ff" fontSize="8" fontWeight="800" fontFamily="JetBrains Mono, monospace">
+                      FULL
+                    </text>
+                  </g>
+                );
+              })}
+
+            {/* Failed Mission Overlay Notice */}
+            {vm.missionStatus === 'failed' && (
+              <g transform={`translate(${MAP_WIDTH / 2}, ${MAP_HEIGHT / 2})`} pointerEvents="none">
+                <rect x={-170} y={-28} width={340} height={56} rx={14} fill="rgba(76,5,25,0.95)" stroke="#fb7185" strokeWidth={1.6} />
+                <text y={-4} textAnchor="middle" fill="#ffe4e6" fontSize="13" fontWeight="800">
+                  MISSION FAILED — NO VALID ROUTE
+                </text>
+                <text y={14} textAnchor="middle" fill="#fecdd3" fontSize="9.5">
+                  {vm.failureReason?.slice(0, 58) ?? 'No reachable accepting hospital'}
+                </text>
+              </g>
             )}
 
             {/* Simulated Emergency Ambulance (ONLY visible during/after an active mission) */}

@@ -671,27 +671,34 @@ export function ExpandedCityMap({
               cy={0}
               name={h.name}
               isDestination={h.isDestination}
-              isOutage={h.isOutage}
+              isOutage={h.isOutage || h.isUnavailable}
               hasBackupPower={h.hasBackupPower}
               hideLabels
               tooltip={{
                 title: h.name,
-                badge: h.isOutage
-                  ? 'BLACKOUT'
-                  : h.hasBackupPower
-                    ? 'BACKUP ACTIVE'
-                    : h.isDestination
-                      ? 'DESTINATION'
-                      : 'ONLINE',
-                badgeTone: h.isOutage
+                badge: h.isUnavailable
+                  ? 'OVERCAPACITY'
+                  : h.isOutage
+                    ? 'BLACKOUT'
+                    : h.hasBackupPower
+                      ? 'BACKUP ACTIVE'
+                      : h.isDestination
+                        ? 'DESTINATION'
+                        : 'ONLINE',
+                badgeTone: h.isUnavailable
                   ? 'rose'
-                  : h.hasBackupPower
-                    ? 'amber'
-                    : h.isDestination
-                      ? 'emerald'
-                      : 'cyan',
+                  : h.isOutage
+                    ? 'rose'
+                    : h.hasBackupPower
+                      ? 'amber'
+                      : h.isDestination
+                        ? 'emerald'
+                        : 'cyan',
                 lines: [
                   `Junction: ${h.junction}`,
+                  ...(h.isUnavailable
+                    ? ['Hospital admission diversion: full / cannot accept patient']
+                    : []),
                   h.isOutage
                     ? 'Offline during North Substation blackout (no backup assigned)'
                     : h.hasBackupPower
@@ -758,20 +765,24 @@ export function ExpandedCityMap({
     // Highest priority: 3 Hospitals
     for (const h of vm.hospitals) {
       const p = facilityPos(h.id, h.junction);
-      const status = h.isOutage
-        ? ' · Offline'
-        : h.hasBackupPower
-          ? ' · Backup ⚡'
-          : '';
+      const status = h.isUnavailable
+        ? ' · FULL'
+        : h.isOutage
+          ? ' · Offline'
+          : h.hasBackupPower
+            ? ' · Backup ⚡'
+            : '';
       const text = `${h.name}${status}`;
       const w = Math.max(104, text.length * 5.6 + 16);
-      const stroke = h.isOutage
-        ? '#fb7185'
-        : h.hasBackupPower
-          ? '#fbbf24'
-          : h.isDestination
-            ? '#34d399'
-            : '#38bdf8';
+      const stroke = h.isUnavailable
+        ? '#e879f9'
+        : h.isOutage
+          ? '#fb7185'
+          : h.hasBackupPower
+            ? '#fbbf24'
+            : h.isDestination
+              ? '#34d399'
+              : '#38bdf8';
       raw.push({
         id: h.id,
         anchorX: p.x,
@@ -1299,13 +1310,19 @@ export function ExpandedCityMap({
                       x2={b.x}
                       y2={b.y}
                       stroke={
-                        road.isClosed
-                          ? '#7f1d1d'
-                          : road.isStage2Route
-                            ? '#047857'
-                            : road.isStage1Route
-                              ? '#0e7490'
-                              : '#2d415c'
+                        road.isFloodClosed
+                          ? '#0284c7'
+                          : road.isClosed
+                            ? '#7f1d1d'
+                            : road.isStage2Route
+                              ? '#047857'
+                              : road.isStage1Route
+                                ? '#0e7490'
+                                : road.floodDelay > 0
+                                  ? '#0369a1'
+                                  : road.congestionDelay > 0
+                                    ? '#b45309'
+                                    : '#2d415c'
                       }
                       strokeWidth={curbW}
                       strokeLinecap="round"
@@ -1325,15 +1342,21 @@ export function ExpandedCityMap({
                       x2={b.x - ux * 16}
                       y2={b.y - uy * 16}
                       stroke={
-                        road.isClosed
-                          ? '#fb7185'
-                          : road.isStage2Route
-                            ? '#6ee7b7'
-                            : road.isStage1Route
-                              ? '#67e8f9'
-                              : '#64748b'
+                        road.isFloodClosed
+                          ? '#38bdf8'
+                          : road.isClosed
+                            ? '#fb7185'
+                            : road.isStage2Route
+                              ? '#6ee7b7'
+                              : road.isStage1Route
+                                ? '#67e8f9'
+                                : road.floodDelay > 0
+                                  ? '#38bdf8'
+                                  : road.congestionDelay > 0
+                                    ? '#fbbf24'
+                                    : '#64748b'
                       }
-                      strokeWidth={isRoute || road.isClosed ? 2 : 1.15}
+                      strokeWidth={isRoute || road.isClosed || road.congestionDelay > 0 || road.floodDelay > 0 ? 2 : 1.15}
                       strokeDasharray={road.isClosed ? '4 5' : '5 6'}
                     />
                   </g>
@@ -1503,8 +1526,14 @@ export function ExpandedCityMap({
                         stroke="#fda4af"
                         strokeWidth={0.9}
                       />
-                      <text y={2.5} textAnchor="middle" fill="#ffffff" fontSize="7" fontWeight="800" fontFamily="JetBrains Mono, monospace">
-                        {simpleMode ? 'BLOCKED' : `${road.id} ✕`}
+                      <text y={2.5} textAnchor="middle" fill="#ffffff" fontSize="6.6" fontWeight="800" fontFamily="JetBrains Mono, monospace">
+                        {road.isFloodClosed
+                          ? simpleMode
+                            ? 'FLOOD'
+                            : `${road.id} ≋`
+                          : simpleMode
+                            ? 'BLOCKED'
+                            : `${road.id} ✕`}
                       </text>
                     </g>
                   );
@@ -1577,6 +1606,51 @@ export function ExpandedCityMap({
                     </g>
                   );
                 })}
+
+              {/* Building Fire hazard marker (distinct from Patient marker; no suppression claimed) */}
+              {vm.crisis.fireIncident && (() => {
+                const fpt = layout.junctionPoints[vm.crisis.fireIncident.junction];
+                if (!fpt) return null;
+                return (
+                  <g
+                    transform={`translate(${fpt.x + 22}, ${fpt.y - 12})`}
+                    className="cursor-pointer"
+                    onMouseMove={(e) =>
+                      handleHover(
+                        {
+                          title: vm.crisis.fireIncident!.label,
+                          badge: 'FIRE HAZARD',
+                          badgeTone: 'amber',
+                          lines: [
+                            `Junction: ${vm.crisis.fireIncident!.junction}`,
+                            'Safety restrictions active near incident',
+                            'Fire suppression agent not yet implemented',
+                          ],
+                        },
+                        e,
+                      )
+                    }
+                    onMouseLeave={handleLeave}
+                  >
+                    <ellipse cx={0} cy={12} rx={22} ry={11} fill="rgba(249,115,22,0.22)" stroke="#fb923c" strokeWidth={1.3} strokeDasharray="3 3" />
+                    <path d="M 0,-12 C 6,-5 9,1 7,7 C 5,11 -5,11 -7,7 C -9,1 -6,-5 0,-12 Z" fill="#f97316" stroke="#fed7aa" strokeWidth={1} />
+                    <path d="M 0,-5 C 3,0 4,3 3,6 C 2,8 -2,8 -3,6 C -4,3 -3,0 0,-5 Z" fill="#fde047" />
+                  </g>
+                );
+              })()}
+
+              {/* Failed Mission overlay notice */}
+              {vm.missionStatus === 'failed' && (
+                <g transform={`translate(${layout.width / 2}, ${layout.height / 2})`} pointerEvents="none">
+                  <rect x={-170} y={-28} width={340} height={56} rx={14} fill="rgba(76,5,25,0.95)" stroke="#fb7185" strokeWidth={1.6} />
+                  <text y={-4} textAnchor="middle" fill="#ffe4e6" fontSize="13" fontWeight="800">
+                    MISSION FAILED — NO VALID ROUTE
+                  </text>
+                  <text y={14} textAnchor="middle" fill="#fecdd3" fontSize="9.5">
+                    {vm.failureReason?.slice(0, 58) ?? 'Check closed roads and hospital availability'}
+                  </text>
+                </g>
+              )}
 
               {/* Patient marker beacon (hide internal label; Layer 7 renders unscaled label) */}
               {patientPt && (

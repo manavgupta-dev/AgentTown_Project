@@ -23,7 +23,18 @@ CityProfileId = Literal["classic", "expanded"]
 SourceModelId = Literal["9-junction-agent-simulator", "25-junction-expanded-simulator"]
 
 ActorId = Literal["emergency", "electricity", "traffic", "waste", "coordinator"]
-CrisisPreset = Literal["normal", "blackout", "closure", "both"]
+CrisisPreset = Literal[
+    "normal",
+    "blackout",
+    "closure",
+    "both",
+    "traffic_congestion",
+    "urban_flooding",
+    "building_fire",
+    "hospital_overcapacity",
+    "waste_crisis",
+    "citywide_disaster",
+]
 EmergencyDistrictId = Literal["north", "central", "south", "west", "east"]
 
 
@@ -42,6 +53,8 @@ class RoadEdge(BaseModel):
     classification: str | None = None
     district: str | None = None
     has_signal: bool | None = None
+    effective_minutes: int | None = None
+    restriction_reason: str | None = None
 
 
 class DistrictInfo(BaseModel):
@@ -85,8 +98,16 @@ class CityGraph(BaseModel):
 
 class CrisisRecord(BaseModel):
     id: str
-    type: Literal["blackout", "road_closure"]
-    severity: Literal["low", "medium", "high"]
+    type: Literal[
+        "blackout",
+        "road_closure",
+        "traffic_congestion",
+        "urban_flooding",
+        "building_fire",
+        "hospital_overcapacity",
+        "waste_crisis",
+    ]
+    severity: Literal["low", "medium", "high", "critical"]
     affected_roads: list[str]
     affected_junctions: list[str]
     description: str
@@ -154,6 +175,9 @@ class AgentDecisionRecord(BaseModel):
         "backup_request",
         "backup_allocation",
         "road_closure_check",
+        "congestion_mitigation",
+        "flood_check",
+        "fire_hazard_check",
         "route_calculation",
         "hospital_selection",
         "waste_corridor",
@@ -175,10 +199,11 @@ class SimulationMetrics(BaseModel):
     powered_hospitals_count: int = Field(ge=0)
     total_hospitals_count: int = Field(ge=0)
     waste_delay_minutes: int = Field(ge=0)
-    response_minutes: int = Field(ge=0)
-    pickup_minutes: int = Field(ge=0)
-    transport_minutes: int = Field(ge=0)
-    total_mission_minutes: int = Field(ge=0)
+    response_minutes: int | None = Field(default=None, ge=0)
+    pickup_minutes: int | None = Field(default=None, ge=0)
+    transport_minutes: int | None = Field(default=None, ge=0)
+    total_mission_minutes: int | None = Field(default=None, ge=0)
+    mission_status: Literal["succeeded", "failed"] = "succeeded"
 
 
 class CitySnapshot(BaseModel):

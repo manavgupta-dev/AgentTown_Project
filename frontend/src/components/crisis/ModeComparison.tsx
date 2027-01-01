@@ -44,15 +44,21 @@ function buildSummary(
   coordinated: AgentRunResponse,
   timeSaved: number | null,
 ): string {
+  if (
+    independent.mission_status === 'failed' ||
+    coordinated.mission_status === 'failed'
+  ) {
+    return 'One or both modes could not complete the emergency mission under current crisis restrictions.';
+  }
   const sameHospital =
-    independent.destination.hospital === coordinated.destination.hospital;
+    independent.destination?.hospital === coordinated.destination?.hospital;
   const backupClause =
     coordinated.backup_target !== 'none' &&
     coordinated.backup_target !== independent.backup_target
       ? ` and allocated backup power to ${formatBackupTarget(coordinated.backup_target)}`
       : '';
   const diversionClause = !sameHospital
-    ? ` (routing to ${coordinated.destination.hospital} instead of ${independent.destination.hospital})`
+    ? ` (routing to ${coordinated.destination?.hospital ?? '—'} instead of ${independent.destination?.hospital ?? '—'})`
     : '';
 
   if (timeSaved === null) {
@@ -293,7 +299,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                   Patient response
                 </span>
                 <span className="font-mono font-semibold text-slate-200">
-                  {independent.response_minutes !== undefined ? `${independent.response_minutes} min` : '—'}
+                  {independent.response_minutes != null ? `${independent.response_minutes} min` : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -302,7 +308,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                   Total mission time
                 </span>
                 <span className="font-mono font-bold text-white">
-                  {indEta !== null ? `${indEta} min` : '—'}
+                  {independent.mission_status === 'failed' ? 'Failed' : indEta !== null ? `${indEta} min` : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -311,7 +317,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                   Hospital
                 </span>
                 <span className="truncate font-medium text-slate-200">
-                  {independent.destination.hospital}
+                  {independent.destination?.hospital ?? 'Unavailable'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -346,7 +352,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                   Patient response
                 </span>
                 <span className="font-mono font-semibold text-emerald-100">
-                  {coordinated.response_minutes !== undefined ? `${coordinated.response_minutes} min` : '—'}
+                  {coordinated.response_minutes != null ? `${coordinated.response_minutes} min` : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -355,7 +361,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                   Total mission time
                 </span>
                 <span className="font-mono font-bold text-emerald-200">
-                  {coordEta !== null ? `${coordEta} min` : '—'}
+                  {coordinated.mission_status === 'failed' ? 'Failed' : coordEta !== null ? `${coordEta} min` : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -364,7 +370,7 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
                   Hospital
                 </span>
                 <span className="truncate font-medium text-white">
-                  {coordinated.destination.hospital}
+                  {coordinated.destination?.hospital ?? 'Unavailable'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">

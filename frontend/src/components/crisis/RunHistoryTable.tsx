@@ -7,7 +7,8 @@ export interface RunHistoryEntry {
   profileLabel: string;
   scenarioLabel: string;
   coordinated: boolean;
-  arrivalMinutes: number;
+  missionStatus?: 'succeeded' | 'failed';
+  arrivalMinutes: number | null;
   hospital: string;
   backupTarget: string;
   timestamp: string;
@@ -98,7 +99,11 @@ export function RunHistoryTable({ entries, onClear }: RunHistoryTableProps) {
                     </span>
                   </td>
                   <td className="px-4 py-2.5 font-mono font-semibold text-white">
-                    {entry.arrivalMinutes} min
+                    {entry.missionStatus === 'failed' || entry.arrivalMinutes === null ? (
+                      <span className="text-rose-300">Failed</span>
+                    ) : (
+                      `${entry.arrivalMinutes} min`
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-slate-300">{entry.hospital}</td>
                   <td className="px-4 py-2.5 text-slate-300">

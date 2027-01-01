@@ -81,13 +81,21 @@ export function CityViewport({
   );
 
   const isExpanded = vm.profile === 'expanded';
+  const isAdvancedCrisis =
+    vm.crisisMeta?.group === 'advanced' ||
+    vm.crisis.fireIncident !== null ||
+    vm.crisis.unavailableHospitals.length > 0 ||
+    Object.keys(vm.crisis.congestionDelays).length > 0 ||
+    Object.keys(vm.crisis.floodDelays).length > 0 ||
+    vm.crisis.floodClosedRoads.length > 0;
+  const threeDDisabled = isExpanded || isAdvancedCrisis;
 
-  // Ensure switching to Expanded City always displays the complete Isometric digital twin
+  // Keep Isometric active for Expanded City and advanced crisis hazards not yet modeled in 3D
   useEffect(() => {
-    if (isExpanded && renderMode === '3d') {
+    if (threeDDisabled && renderMode === '3d') {
       setRenderMode('isometric');
     }
-  }, [isExpanded, renderMode]);
+  }, [threeDDisabled, renderMode]);
 
   // Single mission playback controller shared across renderer switches
   const playback = useMissionPlayback({
@@ -140,7 +148,7 @@ export function CityViewport({
     />
   );
 
-  const showing3D = !isExpanded && renderMode === '3d' && !webglFallback;
+  const showing3D = !threeDDisabled && renderMode === '3d' && !webglFallback;
 
   return (
     <div className="space-y-2.5">
@@ -158,9 +166,11 @@ export function CityViewport({
         </div>
 
         <div className="flex items-center gap-2">
-          {isExpanded && (
+          {threeDDisabled && (
             <span className="hidden text-[10px] text-slate-500 lg:inline">
-              3D available for Classic City
+              {isExpanded
+                ? '3D available for Classic City'
+                : 'Advanced hazards render in Isometric'}
             </span>
           )}
           <div
@@ -171,10 +181,10 @@ export function CityViewport({
             <button
               type="button"
               onClick={() => setRenderMode('isometric')}
-              aria-pressed={renderMode === 'isometric' || isExpanded}
+              aria-pressed={renderMode === 'isometric' || threeDDisabled}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
-                renderMode === 'isometric' || isExpanded
+                renderMode === 'isometric' || threeDDisabled
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : 'text-slate-400 hover:text-slate-200',
               )}
@@ -184,17 +194,19 @@ export function CityViewport({
             </button>
             <button
               type="button"
-              disabled={isExpanded}
+              disabled={threeDDisabled}
               onClick={() => setRenderMode('3d')}
-              aria-pressed={!isExpanded && renderMode === '3d'}
+              aria-pressed={!threeDDisabled && renderMode === '3d'}
               title={
                 isExpanded
                   ? '3D view is currently available for Classic City only. Expanded City uses the high-detail Isometric digital twin.'
-                  : 'Switch to optional WebGL 3D City view'
+                  : isAdvancedCrisis
+                    ? 'Advanced crisis hazards (congestion, flooding, fire, overcapacity) are currently rendered in Isometric view only.'
+                    : 'Switch to optional WebGL 3D City view'
               }
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40',
-                !isExpanded && renderMode === '3d'
+                !threeDDisabled && renderMode === '3d'
                   ? 'bg-cyan-500/20 text-cyan-300'
                   : 'text-slate-400 hover:text-slate-200',
               )}
@@ -207,7 +219,7 @@ export function CityViewport({
       </div>
 
       {/* Non-blocking WebGL fallback notice when user selects 3D City on Classic */}
-      {!isExpanded && renderMode === '3d' && webglFallback && (
+      {!threeDDisabled && renderMode === '3d' && webglFallback && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           <span className="inline-flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />

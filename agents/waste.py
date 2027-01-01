@@ -5,7 +5,7 @@ class WasteAgent(Agent):
     id = "waste"
 
     def propose(self, context: CityContext) -> AgentReport:
-        if context.blackout or context.closed_roads:
+        if context.blackout or context.closed_roads or context.congestion_delays:
             return AgentReport(
                 self.id,
                 "DONE",
@@ -18,6 +18,7 @@ class WasteAgent(Agent):
         coordinated: bool,
         route_roads: list[str],
         blocked_roads: frozenset[str] | None = None,
+        delay_minutes: int = 3,
     ) -> tuple[AgentReport, int]:
         if coordinated:
             return (
@@ -43,7 +44,7 @@ class WasteAgent(Agent):
                     f"Collection truck remained on {roads} and obstructed the ambulance.",
                     "No shared emergency instruction received.",
                 ),
-                3,
+                max(0, delay_minutes),
             )
         return (
             AgentReport(

@@ -36,9 +36,8 @@ class EmergencyAgent(Agent):
         """
         Deterministic ambulance station selection policy:
         Evaluate every ambulance station in the active city profile using real
-        Stage 1 Dijkstra travel time (including active signal delays and closed roads).
-        Select the reachable station with the lowest Stage 1 travel time.
-        Tie-breaker: preserves profile.ambulance_stations list order.
+        Stage 1 Dijkstra travel time (including active signal/congestion/flood delays
+        and closed roads). Tie-breaker preserves profile.ambulance_stations list order.
         """
         router = traffic or TrafficAgent()
         best: tuple[int, int, dict, tuple[list[str], list[str], int]] | None = None
@@ -75,6 +74,26 @@ class EmergencyAgent(Agent):
             return backup_target == hospital["name"]
         return True
 
+    def is_hospital_accepting(
+        self,
+        hospital: dict,
+        context: CityContext,
+    ) -> bool:
+        """Scenario-level admission diversion (full bed capacity model reserved for Prompt 18)."""
+        return hospital["junction"] not in context.unavailable_hospitals
+
+    def hospital_ineligibility_reason(
+        self,
+        hospital: dict,
+        context: CityContext,
+        backup_target: str,
+    ) -> str | None:
+        if not self.is_hospital_accepting(hospital, context):
+            return "Unavailable: hospital overcapacity (admission diversion; detailed bed model not yet implemented)."
+        if not self.is_hospital_powered(hospital, context, backup_target):
+            return "Unavailable: hospital lacks grid or backup power."
+        return None
+
     def choose_hospital(
         self,
         context: CityContext,
@@ -82,18 +101,19 @@ class EmergencyAgent(Agent):
         traffic: TrafficAgent | None = None,
     ) -> tuple[str, str, tuple[list[str], list[str], int]] | None:
         """
-        Evaluate reachable, powered hospitals from the patient's junction using real
-        Stage 2 travel times (including signal delays and road closures).
+        Evaluate reachable, powered, AND accepting hospitals from the patient's junction
+        using real Stage 2 travel times.
 
-        Deterministic tie-breaker: preserves profile.hospitals list order
-        when two powered hospitals have identical travel time.
-        Returns None if no powered hospital is reachable.
+        Deterministic tie-breaker: preserves profile.hospitals list order.
+        Returns None if no eligible hospital is reachable.
         """
         router = traffic or TrafficAgent()
         best: tuple[int, int, str, str, tuple[list[str], list[str], int]] | None = None
 
         for order, hospital in enumerate(context.profile.hospitals):
             if not self.is_hospital_powered(hospital, context, backup_target):
+                continue
+            if not self.is_hospital_accepting(hospital, context):
                 continue
             route = router.find_route(
                 hospital["junction"],

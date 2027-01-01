@@ -246,21 +246,31 @@ export function getCoordinatorSummary(result: AgentRunResponse | null): {
     return {
       modeLabel: 'BYPASSED',
       message: 'Coordination disabled for this run. Agents acted independently without central arbitration.',
-      detail: `Result: backup sent to ${formatBackupTarget(result.backup_target)}, routed to ${result.destination.hospital} (${result.arrival_minutes} min).`,
+      detail:
+        result.mission_status === 'failed'
+          ? `Mission failed: ${result.failure_reason ?? 'No valid route.'}`
+          : `Result: backup sent to ${formatBackupTarget(result.backup_target)}, routed to ${result.destination?.hospital ?? '—'} (${result.arrival_minutes ?? '—'} min).`,
+    };
+  }
+  if (result.mission_status === 'failed') {
+    return {
+      modeLabel: 'COORDINATED',
+      message: `Coordinator evaluated all options, but mission failed: ${result.failure_reason ?? 'No valid route.'}`,
+      detail: 'No reachable, powered, accepting hospital available.',
     };
   }
   if (result.backup_target !== 'none' && result.backup_target !== 'traffic signals') {
     return {
       modeLabel: 'COORDINATED',
       message: `Allocated backup power to ${result.backup_target} because it minimized total emergency mission time.`,
-      detail: `Destination: ${result.destination.hospital} · Total ${result.arrival_minutes} min.`,
+      detail: `Destination: ${result.destination?.hospital ?? '—'} · Total ${result.arrival_minutes ?? '—'} min.`,
     };
   }
   if (result.backup_target === 'traffic signals') {
     return {
       modeLabel: 'COORDINATED',
-      message: `Allocated backup power to traffic signals because ${result.destination.hospital} remained powered and produced a faster total mission.`,
-      detail: `Destination: ${result.destination.hospital} · Total ${result.arrival_minutes} min.`,
+      message: `Allocated backup power to traffic signals because ${result.destination?.hospital ?? 'the destination hospital'} remained powered and produced a faster total mission.`,
+      detail: `Destination: ${result.destination?.hospital ?? '—'} · Total ${result.arrival_minutes ?? '—'} min.`,
     };
   }
   return {

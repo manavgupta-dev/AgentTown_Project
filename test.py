@@ -446,5 +446,155 @@ class ExpandedCityProfileTests(unittest.TestCase):
         self.assertIsNone(EmergencyAgent().choose_hospital(ctx, "none"))
 
 
+class Phase17CrisisEngineTests(unittest.TestCase):
+    def test_all_10_crises_registered_and_reference_valid_entities(self):
+        from agents.crises import CRISIS_ORDER
+
+        self.assertEqual(len(CRISIS_ORDER), 10)
+        for profile_id in ("classic", "expanded"):
+            cmap = server.get_agent_map(profile=profile_id)
+            crises = cmap["available_crises"]
+            self.assertEqual([c["id"] for c in crises], list(CRISIS_ORDER))
+            jset = {j["id"] for j in cmap["junctions"]}
+            rset = {r["id"] for r in cmap["roads"]}
+            hset = {h["junction"] for h in cmap["hospitals"]}
+
+            for c in crises:
+                for rid in c["closed_roads"]:
+                    self.assertIn(rid, rset)
+                for rid in c["flood_closed_roads"]:
+                    self.assertIn(rid, rset)
+                for rid in c["congestion_delays"]:
+                    self.assertIn(rid, rset)
+                    self.assertGreater(c["congestion_delays"][rid], 0)
+                for rid in c["flood_delays"]:
+                    self.assertIn(rid, rset)
+                    self.assertGreater(c["flood_delays"][rid], 0)
+                for hj in c["unavailable_hospitals"]:
+                    self.assertIn(hj, hset)
+                if c["fire_junction"]:
+                    self.assertIn(c["fire_junction"], jset)
+
+    def test_invalid_crisis_rejected_by_pydantic_and_registry(self):
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(crisis="meteor_strike")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            run_agent_simulation("meteor_strike", True, "central", profile_id="classic")
+
+    def test_traffic_congestion_cost_modifier_and_coordination_mitigation(self):
+        off_res = run_agent_simulation("traffic_congestion", False, "central", profile_id="expanded")
+        on_res = run_agent_simulation("traffic_congestion", True, "central", profile_id="expanded")
+        self.assertEqual(off_res["mission_status"], "succeeded")
+        self.assertEqual(on_res["mission_status"], "succeeded")
+        self.assertTrue(on_res["traffic_mitigation_active"])
+        self.assertFalse(off_res["traffic_mitigation_active"])
+        self.assertLessEqual(on_res["arrival_minutes"], off_res["arrival_minutes"])
+
+    def test_urban_flooding_avoids_flood_closed_roads(self):
+        for profile_id, loc in (("classic", "south"), ("expanded", "south")):
+            res = run_agent_simulation("urban_flooding", True, loc, profile_id=profile_id)
+            self.assertEqual(res["mission_status"], "succeeded")
+            for closed in res["flood_closed_roads"]:
+                self.assertNotIn(closed, res["mission"]["stage1"]["roads"])
+                self.assertNotIn(closed, res["mission"]["stage2"]["roads"])
+
+    def test_building_fire_sets_hazard_and_does_not_claim_suppression(self):
+        res = run_agent_simulation("building_fire", True, "central", profile_id="expanded")
+        self.assertIsNotNone(res["fire_incident"])
+        self.assertEqual(res["fire_incident"]["junction"], "B3")
+        self.assertTrue(any("no Fire & Rescue Agent" in h for h in res["unresolved_hazards"]))
+        for closed in res["closed_roads"]:
+            self.assertNotIn(closed, res["route"]["roads"])
+
+    def test_hospital_overcapacity_excludes_full_hospital_with_reason(self):
+        c_res = run_agent_simulation("hospital_overcapacity", True, "north", profile_id="classic")
+        self.assertNotEqual(c_res["destination"]["junction"], "A3")
+        self.assertEqual(c_res["destination"]["junction"], "C3")
+        e_res = run_agent_simulation("hospital_overcapacity", True, "central", profile_id="expanded")
+        self.assertNotEqual(e_res["destination"]["junction"], "C4")
+        snap = CitySnapshot.model_validate(e_res["snapshot"])
+        hsel = next(d for d in snap.decisions if d.decision_type == "hospital_selection")
+        c4_alt = next(a for a in hsel.alternatives if a.option == "C4")
+        self.assertFalse(c4_alt.reachable)
+        self.assertIn("overcapacity", c4_alt.reason.lower())
+
+    def test_waste_crisis_clears_when_coordinated_and_delays_when_independent(self):
+        on_res = run_agent_simulation("waste_crisis", True, "south", profile_id="classic")
+        off_res = run_agent_simulation("waste_crisis", False, "south", profile_id="classic")
+        self.assertEqual(on_res["waste_delay_minutes"], 0)
+        self.assertGreaterEqual(off_res["waste_delay_minutes"], 4)
+
+    def test_citywide_disaster_composes_hazards_without_double_counting(self):
+        res = run_agent_simulation("citywide_disaster", True, "east", profile_id="expanded")
+        self.assertEqual(res["mission_status"], "succeeded")
+        self.assertNotIn("C4", res["destination"]["junction"])
+        for closed in res["closed_roads"]:
+            self.assertNotIn(closed, res["route"]["roads"])
+        self.assertEqual(
+            res["arrival_minutes"],
+            res["response_minutes"] + res["pickup_minutes"] + res["transport_minutes"],
+        )
+
+    def test_failed_mission_reports_honestly_for_unreachable_patient_and_hospitals(self):
+        # Unreachable patient on Classic (isolate B2: R3, R4, R8, R11)
+        fail_patient = run_agent_simulation(
+            "normal",
+            True,
+            "central",
+            profile_id="classic",
+            _override_closed_roads=frozenset({"R3", "R4", "R8", "R11"}),
+        )
+        self.assertEqual(fail_patient["mission_status"], "failed")
+        self.assertIsNone(fail_patient["arrival_minutes"])
+        self.assertIsNone(fail_patient["destination"])
+        self.assertEqual(fail_patient["route"]["roads"], [])
+        self.assertIn("No open route", fail_patient["failure_reason"])
+        CitySnapshot.model_validate(fail_patient["snapshot"])
+
+        # All hospitals full on Expanded
+        fail_hosp = run_agent_simulation(
+            "normal",
+            True,
+            "central",
+            profile_id="expanded",
+            _override_unavailable_hospitals=frozenset({"A5", "C4", "E2"}),
+        )
+        self.assertEqual(fail_hosp["mission_status"], "failed")
+        self.assertIsNone(fail_hosp["arrival_minutes"])
+        self.assertIn("No reachable, powered, accepting hospital", fail_hosp["failure_reason"])
+        CitySnapshot.model_validate(fail_hosp["snapshot"])
+
+    def test_all_160_combinations_validate_contracts_and_determinism(self):
+        from agents.crises import CRISIS_ORDER
+
+        count = 0
+        for profile_id, locs in (
+            ("classic", ("north", "central", "south")),
+            ("expanded", ("north", "west", "central", "east", "south")),
+        ):
+            for cid in CRISIS_ORDER:
+                for coordinated in (True, False):
+                    for loc in locs:
+                        r1 = run_agent_simulation(cid, coordinated, loc, profile_id=profile_id)
+                        r2 = run_agent_simulation(cid, coordinated, loc, profile_id=profile_id)
+                        self.assertEqual(r1, r2)
+                        CitySnapshot.model_validate(r1["snapshot"])
+                        if r1["mission_status"] == "succeeded":
+                            self.assertEqual(
+                                r1["arrival_minutes"],
+                                r1["response_minutes"]
+                                + r1["pickup_minutes"]
+                                + r1["transport_minutes"],
+                            )
+                            for closed in r1["closed_roads"]:
+                                self.assertNotIn(closed, r1["route"]["roads"])
+                            self.assertNotIn(
+                                r1["destination"]["junction"],
+                                r1["unavailable_hospitals"],
+                            )
+                        count += 1
+        self.assertEqual(count, 160)
+
+
 if __name__ == "__main__":
     unittest.main()

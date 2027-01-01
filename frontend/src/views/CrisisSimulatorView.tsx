@@ -2,8 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Ambulance,
+  AlertTriangle,
+  Building2,
+  CarFront,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Droplets,
+  Flame,
   Hospital,
   Layers,
   Loader2,
@@ -62,6 +69,7 @@ const SCENARIO_OPTIONS: Array<{
   value: CrisisScenario;
   label: string;
   desc: string;
+  group: 'basic' | 'advanced';
   icon: typeof CheckCircle2;
   accent: string;
 }> = [
@@ -69,6 +77,7 @@ const SCENARIO_OPTIONS: Array<{
     value: 'normal',
     label: 'Normal Operations',
     desc: 'All roads open, power stable',
+    group: 'basic',
     icon: CheckCircle2,
     accent: 'text-emerald-300',
   },
@@ -76,6 +85,7 @@ const SCENARIO_OPTIONS: Array<{
     value: 'closure',
     label: 'Road Closure',
     desc: 'Main road blocked',
+    group: 'basic',
     icon: TrafficCone,
     accent: 'text-cyan-300',
   },
@@ -83,6 +93,7 @@ const SCENARIO_OPTIONS: Array<{
     value: 'blackout',
     label: 'Power Failure',
     desc: 'North District outage',
+    group: 'basic',
     icon: Zap,
     accent: 'text-amber-300',
   },
@@ -90,8 +101,57 @@ const SCENARIO_OPTIONS: Array<{
     value: 'both',
     label: 'Combined Emergency',
     desc: 'Power outage + road blocked',
+    group: 'basic',
     icon: Ambulance,
     accent: 'text-rose-300',
+  },
+  {
+    value: 'traffic_congestion',
+    label: 'Heavy Traffic Congestion',
+    desc: 'Slow main arteries; signal timing helps',
+    group: 'advanced',
+    icon: CarFront,
+    accent: 'text-amber-300',
+  },
+  {
+    value: 'urban_flooding',
+    label: 'Urban Flooding',
+    desc: 'Flooded closed & slow roads',
+    group: 'advanced',
+    icon: Droplets,
+    accent: 'text-sky-300',
+  },
+  {
+    value: 'building_fire',
+    label: 'Building Fire',
+    desc: 'Fire safety perimeter & smoke delays',
+    group: 'advanced',
+    icon: Flame,
+    accent: 'text-orange-400',
+  },
+  {
+    value: 'hospital_overcapacity',
+    label: 'Hospital Overcapacity',
+    desc: 'Primary hospital full — divert patient',
+    group: 'advanced',
+    icon: Building2,
+    accent: 'text-fuchsia-300',
+  },
+  {
+    value: 'waste_crisis',
+    label: 'Waste Collection Crisis',
+    desc: 'Multiple truck corridor obstructions',
+    group: 'advanced',
+    icon: Recycle,
+    accent: 'text-emerald-300',
+  },
+  {
+    value: 'citywide_disaster',
+    label: 'Citywide Disaster',
+    desc: 'Compound multi-hazard crisis',
+    group: 'advanced',
+    icon: AlertTriangle,
+    accent: 'text-rose-400',
   },
 ];
 
@@ -188,8 +248,9 @@ function makeHistoryEntry(
     profileLabel: getProfileShortLabel(response.profile ?? fallbackProfile),
     scenarioLabel: `${getScenarioLabel(response.crisis)}${loc}`,
     coordinated: response.coordinated,
+    missionStatus: response.mission_status ?? 'succeeded',
     arrivalMinutes: response.arrival_minutes,
-    hospital: response.destination.hospital,
+    hospital: response.destination?.hospital ?? 'Unavailable',
     backupTarget: response.backup_target,
     timestamp: new Date().toLocaleTimeString(),
   };
@@ -207,6 +268,7 @@ export function CrisisSimulatorView({
 
   const [uiMode, setUiMode] = useState<UiMode>('simple');
   const [scenario, setScenario] = useState<CrisisScenario>('normal');
+  const [showAdvancedCrises, setShowAdvancedCrises] = useState(true);
   const [emergencyDistrict, setEmergencyDistrict] = useState<EmergencyDistrict>('central');
   const [teamwork, setTeamwork] = useState(true);
 
@@ -669,7 +731,11 @@ export function CrisisSimulatorView({
             <Clock className="h-3.5 w-3.5 text-emerald-300" />
           </div>
           <p className="mt-0.5 text-lg font-bold tracking-tight text-white">
-            {result ? `${result.arrival_minutes} min` : '—'}
+            {result?.mission_status === 'failed'
+              ? 'Failed'
+              : result?.arrival_minutes != null
+                ? `${result.arrival_minutes} min`
+                : '—'}
           </p>
           <p className="truncate text-[11px] text-slate-500" title="Patient response + pickup + transport (simulated minutes)">
             {breakdownLine}
@@ -684,13 +750,17 @@ export function CrisisSimulatorView({
             <Hospital className="h-3.5 w-3.5 text-sky-300" />
           </div>
           <p className="mt-0.5 truncate text-lg font-bold tracking-tight text-white">
-            {result ? result.destination.hospital : '—'}
+            {result
+              ? result.destination?.hospital ?? 'Unavailable'
+              : '—'}
           </p>
           <p className="text-[11px] text-slate-500">
             {result
-              ? uiMode === 'advanced'
-                ? `Junction ${result.destination.junction}`
-                : 'Powered & reachable'
+              ? result.mission_status === 'failed'
+                ? 'No accepting reachable hospital'
+                : uiMode === 'advanced'
+                  ? `Junction ${result.destination?.junction ?? '—'}`
+                  : 'Powered & reachable'
               : 'Pending evaluation'}
           </p>
         </div>
@@ -823,30 +893,16 @@ export function CrisisSimulatorView({
               )}
             </div>
 
-            {/* Crisis Conditions */}
+            {/* Grouped Crisis Conditions (Basic 4 + Expandable Advanced 6) */}
             <div>
               <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Crisis Conditions
               </p>
-              <div className="space-y-1.5">
-                {SCENARIO_OPTIONS.map((opt) => {
+              <div className="space-y-1">
+                {SCENARIO_OPTIONS.filter((o) => o.group === 'basic').map((opt) => {
                   const Icon = opt.icon;
                   const selected = scenario === opt.value;
-                  const isExp = cityProfile === 'expanded';
-                  const dynamicDesc =
-                    opt.value === 'closure'
-                      ? isExp
-                        ? '2 roads blocked (R6, R10)'
-                        : 'Road R1 blocked'
-                      : opt.value === 'blackout'
-                        ? isExp
-                          ? 'North Substation (A4) outage'
-                          : 'North District outage'
-                        : opt.value === 'both'
-                          ? isExp
-                            ? 'Substation outage + R6, R10 blocked'
-                            : 'Power outage + R1 blocked'
-                          : opt.desc;
+                  const meta = cityMap?.available_crises?.find((c) => c.id === opt.value);
                   return (
                     <button
                       key={opt.value}
@@ -854,23 +910,122 @@ export function CrisisSimulatorView({
                       disabled={busy}
                       onClick={() => handleScenarioChange(opt.value)}
                       className={cn(
-                        'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition disabled:opacity-60',
+                        'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition disabled:opacity-60',
                         selected
                           ? 'bg-emerald-500/15 text-white ring-1 ring-emerald-400/45'
                           : 'bg-slate-900/60 text-slate-300 hover:bg-slate-800/70',
                       )}
                     >
-                      <Icon className={cn('h-4 w-4 shrink-0', opt.accent)} />
+                      <Icon className={cn('h-3.5 w-3.5 shrink-0', opt.accent)} />
                       <div className="min-w-0">
-                        <p className="text-[12px] font-semibold leading-tight">
+                        <p className="truncate text-[11.5px] font-semibold leading-tight">
                           {opt.label}
                         </p>
-                        <p className="text-[10px] text-slate-400">{dynamicDesc}</p>
+                        <p className="truncate text-[9.5px] text-slate-400">
+                          {meta?.short_description ?? opt.desc}
+                        </p>
                       </div>
                     </button>
                   );
                 })}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAdvancedCrises((prev) => !prev)}
+                className="mt-2 flex w-full items-center justify-between rounded-lg bg-slate-900/45 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-300 transition hover:bg-slate-800/60"
+              >
+                <span>Advanced Crises (6)</span>
+                {showAdvancedCrises ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </button>
+
+              {showAdvancedCrises && (
+                <div className="mt-1 grid grid-cols-1 gap-1">
+                  {SCENARIO_OPTIONS.filter((o) => o.group === 'advanced').map((opt) => {
+                    const Icon = opt.icon;
+                    const selected = scenario === opt.value;
+                    const meta = cityMap?.available_crises?.find((c) => c.id === opt.value);
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleScenarioChange(opt.value)}
+                        className={cn(
+                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition disabled:opacity-60',
+                          selected
+                            ? 'bg-cyan-500/15 text-white ring-1 ring-cyan-400/45'
+                            : 'bg-slate-900/50 text-slate-300 hover:bg-slate-800/70',
+                        )}
+                      >
+                        <Icon className={cn('h-3.5 w-3.5 shrink-0', opt.accent)} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="truncate text-[11px] font-semibold leading-tight">
+                              {opt.label}
+                            </p>
+                            {meta && meta.severity !== 'none' && (
+                              <span
+                                className={cn(
+                                  'shrink-0 rounded px-1 py-0.2 text-[8px] font-bold uppercase',
+                                  meta.severity === 'critical'
+                                    ? 'bg-rose-500/25 text-rose-200'
+                                    : meta.severity === 'high'
+                                      ? 'bg-amber-500/20 text-amber-200'
+                                      : 'bg-slate-700/70 text-slate-300',
+                                )}
+                              >
+                                {meta.severity}
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-[9.5px] text-slate-400">
+                            {meta?.short_description ?? opt.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Compact Scenario Summary Panel */}
+              {(() => {
+                const activeMeta = cityMap?.available_crises?.find((c) => c.id === scenario);
+                if (!activeMeta || activeMeta.id === 'normal') return null;
+                return (
+                  <div className="mt-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-2.5 py-2 text-[10px] text-slate-300">
+                    <div className="flex items-center justify-between font-semibold text-white">
+                      <span>Scenario Summary</span>
+                      <span className="uppercase text-cyan-300">{activeMeta.severity}</span>
+                    </div>
+                    {activeMeta.affected_roads.length > 0 && (
+                      <p className="mt-0.5 text-slate-400">
+                        Roads: <span className="font-mono text-slate-200">{activeMeta.affected_roads.join(', ')}</span>
+                      </p>
+                    )}
+                    {activeMeta.unavailable_hospitals.length > 0 && (
+                      <p className="text-fuchsia-300">
+                        Full hospitals: {activeMeta.unavailable_hospitals.join(', ')}
+                      </p>
+                    )}
+                    {result?.applied_interventions && result.applied_interventions.length > 0 && (
+                      <p className="mt-1 text-emerald-300">
+                        Interventions: {result.applied_interventions.length} applied
+                      </p>
+                    )}
+                    {result?.unresolved_hazards && result.unresolved_hazards.length > 0 && (
+                      <p className="text-amber-300">
+                        Unresolved: {result.unresolved_hazards.length} hazard(s)
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Agent Teamwork ON/OFF */}

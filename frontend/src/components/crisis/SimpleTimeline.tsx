@@ -192,11 +192,20 @@ function buildFiveStages(
     },
     {
       title: '5. Patient Arrives at Hospital',
-      detail: `Transport to ${result.destination.hospital} (${result.transport_minutes ?? 0} min leg).`,
-      simTime: `${result.arrival_minutes} min total`,
+      detail:
+        result.mission_status === 'failed'
+          ? `Mission failed: ${result.failure_reason ?? 'No valid route.'}`
+          : `Transport to ${result.destination?.hospital ?? 'hospital'} (${result.transport_minutes ?? 0} min leg).`,
+      simTime:
+        result.mission_status === 'failed'
+          ? 'Failed'
+          : `${result.arrival_minutes ?? 0} min total`,
       state: r >= 5 ? 'done' : r === 4 ? 'active' : 'planned',
       icon: Hospital,
-      iconColor: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/25',
+      iconColor:
+        result.mission_status === 'failed'
+          ? 'text-rose-300 bg-rose-500/15 border-rose-500/25'
+          : 'text-emerald-300 bg-emerald-500/15 border-emerald-500/25',
     },
   ];
 }
