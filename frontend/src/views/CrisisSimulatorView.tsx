@@ -28,10 +28,8 @@ import {
   RunHistoryTable,
   type RunHistoryEntry,
 } from '../components/crisis/RunHistoryTable';
-import {
-  SimMapPreview,
-  type MissionPhase,
-} from '../components/crisis/SimMapPreview';
+import { CityViewport } from '../components/crisis/CityViewport';
+import type { MissionPhase } from '../hooks/useMissionPlayback';
 import { SimpleTimeline } from '../components/crisis/SimpleTimeline';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { LoadingState } from '../components/ui/LoadingState';
@@ -609,7 +607,7 @@ export function CrisisSimulatorView({
               sublabel="Preparing roads, hospitals, and buildings"
             />
           ) : cityMap ? (
-            <SimMapPreview
+            <CityViewport
               map={cityMap}
               scenario={scenario}
               emergencyDistrict={emergencyDistrict}

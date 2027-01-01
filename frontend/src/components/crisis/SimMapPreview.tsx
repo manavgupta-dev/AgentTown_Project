@@ -14,10 +14,10 @@ import {
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
-import { buildCityViewModel } from '../../adapters/cityViewModel';
-import {
-  useMissionPlayback,
-  type MissionPhase,
+import type { CityViewModel } from '../../adapters/cityViewModel';
+import type {
+  MissionPhase,
+  UseMissionPlaybackResult,
 } from '../../hooks/useMissionPlayback';
 import { formatBackupTarget } from '../../utils/formatters';
 import {
@@ -42,26 +42,18 @@ import {
   type HoverHandler,
   type TooltipInfo,
 } from './IsoBuildings';
-import type {
-  AgentMapResponse,
-  AgentRunResponse,
-  CrisisScenario,
-  EmergencyDistrict,
-} from '../../types/city';
+import type { AgentMapResponse } from '../../types/city';
 
 export type { MissionPhase };
 
 interface SimMapPreviewProps {
   map: AgentMapResponse;
-  scenario: CrisisScenario;
-  emergencyDistrict: EmergencyDistrict;
-  result: AgentRunResponse | null;
-  /** Monotonic counter incremented ONLY on Start Simulation or explicit Replay. */
-  missionId: number;
+  /** Shared renderer-independent city view model owned by CityViewport. */
+  vm: CityViewModel;
+  /** Shared single mission playback controller owned by CityViewport. */
+  playback: UseMissionPlaybackResult;
   /** Optional explicit replay callback (restarts animation without refetching). */
   onReplayMission?: () => void;
-  /** Reports live animation phase to parent so badges stay in sync. */
-  onMissionPhaseChange?: (phase: MissionPhase) => void;
   /** Hides road/junction IDs and technical badges for a clean Simple Mode view. */
   simpleMode?: boolean;
 }
@@ -110,12 +102,9 @@ function diamondPoints(cx: number, cy: number, hw: number, hh: number): string {
  */
 export function SimMapPreview({
   map,
-  scenario,
-  emergencyDistrict,
-  result,
-  missionId,
+  vm,
+  playback,
   onReplayMission,
-  onMissionPhaseChange,
   simpleMode = false,
 }: SimMapPreviewProps) {
   const layout = useMemo(() => buildIsoLayout(map), [map]);
@@ -135,26 +124,6 @@ export function SimMapPreview({
 
   // Hover tooltip
   const [tooltip, setTooltip] = useState<{ info: TooltipInfo; x: number; y: number } | null>(null);
-
-  // Shared renderer-independent City View Model (ready for both 2.5D SVG & future 3D)
-  const vm = useMemo(
-    () =>
-      buildCityViewModel({
-        map,
-        scenario,
-        emergencyDistrict,
-        result,
-        missionId,
-      }),
-    [map, scenario, emergencyDistrict, result, missionId],
-  );
-
-  // Shared single mission playback controller (decoupled from SVG/3D & replay ticks)
-  const playback = useMissionPlayback({
-    missionId,
-    hasValidMission: vm.mission.hasResult,
-    onPhaseChange: onMissionPhaseChange,
-  });
 
   // Ambient decorative traffic animation clock
   const [ambientClock, setAmbientClock] = useState(0);
@@ -217,6 +186,11 @@ export function SimMapPreview({
   const northHospitalOutage = vm.crisis.northHospitalOutage;
   const wasteStatus = vm.waste;
   const missionPhase = playback.phase;
+  const destinationHospitalVM = vm.hospitals.find((h) => h.isDestination) ?? null;
+  const destinationJunction = destinationHospitalVM?.junction ?? null;
+  const destinationHospitalName = destinationHospitalVM?.name ?? null;
+  const totalArrivalMinutes =
+    vm.metrics?.total_mission_minutes ?? vm.missions[0]?.total_minutes ?? null;
 
   // Continuous ambient traffic loop (decorative only)
   useEffect(() => {
@@ -414,7 +388,7 @@ export function SimMapPreview({
           </button>
           <button
             type="button"
-            disabled={!result || !result.mission}
+            disabled={!vm.mission.hasResult}
             onClick={() => {
               if (onReplayMission) {
                 onReplayMission();
@@ -1003,8 +977,8 @@ export function SimMapPreview({
                 badgeTone: northHospitalBackedUp ? 'emerald' : isBlackout ? 'rose' : 'amber',
                 lines: [
                   'Decorative power infrastructure (North District)',
-                  result
-                    ? `Backend backup allocation: ${formatBackupTarget(result.backup_target)}`
+                  vm.mission.hasResult
+                    ? `Backend backup allocation: ${formatBackupTarget(vm.crisis.backupTarget)}`
                     : 'Run simulation to compute ElectricityAgent allocation',
                 ],
               }}
@@ -1105,7 +1079,7 @@ export function SimMapPreview({
             {/* Traffic signals reflecting blackout / backup allocation / route */}
             {(() => {
               const signalState = (nodeId: string): 'green' | 'amber' | 'off' => {
-                if (isBlackout && result?.backup_target !== 'traffic signals') {
+                if (isBlackout && vm.crisis.backupTarget !== 'traffic signals') {
                   return routeNodes.includes(nodeId) ? 'amber' : 'off';
                 }
                 return routeNodes.includes(nodeId) ? 'green' : 'green';
@@ -1136,8 +1110,8 @@ export function SimMapPreview({
                   badgeTone: 'cyan',
                   lines: [
                     `Anchored at junction ${map.ambulance_base}`,
-                    result
-                      ? `Last dispatch destination: ${result.destination.hospital} (${result.arrival_minutes} min)`
+                    vm.mission.hasResult && destinationHospitalName && totalArrivalMinutes !== null
+                      ? `Last dispatch destination: ${destinationHospitalName} (${totalArrivalMinutes} min)`
                       : 'Ready for emergency dispatch',
                   ],
                 }}
@@ -1152,7 +1126,7 @@ export function SimMapPreview({
                 cx={northHospPt.x + 26}
                 cy={northHospPt.y - 34}
                 name={northHospitalMeta.name}
-                isDestination={result?.destination.junction === northHospitalMeta.junction}
+                isDestination={destinationJunction === northHospitalMeta.junction}
                 isOutage={northHospitalOutage}
                 hasBackupPower={northHospitalBackedUp}
                 tooltip={{
@@ -1161,14 +1135,14 @@ export function SimMapPreview({
                     ? 'BLACKOUT'
                     : northHospitalBackedUp
                       ? 'BACKUP ACTIVE'
-                      : result?.destination.junction === northHospitalMeta.junction
+                      : destinationJunction === northHospitalMeta.junction
                         ? 'DESTINATION'
                         : 'ONLINE',
                   badgeTone: northHospitalOutage
                     ? 'rose'
                     : northHospitalBackedUp
                       ? 'amber'
-                      : result?.destination.junction === northHospitalMeta.junction
+                      : destinationJunction === northHospitalMeta.junction
                         ? 'emerald'
                         : 'cyan',
                   lines: [
@@ -1178,8 +1152,8 @@ export function SimMapPreview({
                       : northHospitalBackedUp
                         ? 'Backup power prioritized by CityCoordinator'
                         : 'Grid power nominal',
-                    ...(result?.destination.junction === northHospitalMeta.junction
-                      ? [`Selected destination · ETA ${result.arrival_minutes} min`]
+                    ...(destinationJunction === northHospitalMeta.junction && totalArrivalMinutes !== null
+                      ? [`Selected destination · ETA ${totalArrivalMinutes} min`]
                       : []),
                   ],
                 }}
@@ -1194,23 +1168,23 @@ export function SimMapPreview({
                 cx={southHospPt.x}
                 cy={southHospPt.y + 42}
                 name={southHospitalMeta.name}
-                isDestination={result?.destination.junction === southHospitalMeta.junction}
+                isDestination={destinationJunction === southHospitalMeta.junction}
                 isOutage={false}
                 hasBackupPower={false}
                 tooltip={{
                   title: southHospitalMeta.name,
                   badge:
-                    result?.destination.junction === southHospitalMeta.junction
+                    destinationJunction === southHospitalMeta.junction
                       ? 'DIVERTED DESTINATION'
                       : 'ONLINE',
                   badgeTone:
-                    result?.destination.junction === southHospitalMeta.junction
+                    destinationJunction === southHospitalMeta.junction
                       ? 'emerald'
                       : 'cyan',
                   lines: [
                     `Junction: ${southHospitalMeta.junction}`,
-                    result?.destination.junction === southHospitalMeta.junction
-                      ? `Selected destination · ETA ${result.arrival_minutes} min`
+                    destinationJunction === southHospitalMeta.junction && totalArrivalMinutes !== null
+                      ? `Selected destination · ETA ${totalArrivalMinutes} min`
                       : 'South District backup hospital',
                   ],
                 }}
@@ -1234,7 +1208,7 @@ export function SimMapPreview({
                     `District: ${patientLabel}`,
                     `Junction: ${patientJunction}`,
                     patientPickedUp
-                      ? `En route to / arrived at ${result?.destination.hospital ?? 'hospital'}`
+                      ? `En route to / arrived at ${destinationHospitalName ?? 'hospital'}`
                       : 'Ambulance Stage 1 destination',
                   ],
                 }}
