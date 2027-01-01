@@ -24,6 +24,37 @@ export class ApiError extends Error {
   }
 }
 
+function formatApiDetail(payload: unknown, status: number): string {
+  if (typeof payload === 'object' && payload !== null && 'detail' in payload) {
+    const rawDetail = (payload as { detail: unknown }).detail;
+    if (typeof rawDetail === 'string') {
+      return rawDetail;
+    }
+    if (Array.isArray(rawDetail)) {
+      const messages = rawDetail
+        .map((item) => {
+          if (typeof item === 'string') return item;
+          if (typeof item === 'object' && item !== null && 'msg' in item) {
+            const loc =
+              'loc' in item && Array.isArray((item as { loc: unknown }).loc)
+                ? (item as { loc: unknown[] }).loc
+                    .filter((part) => part !== 'body')
+                    .join('.')
+                : '';
+            const msg = String((item as { msg: unknown }).msg);
+            return loc ? `${loc}: ${msg}` : msg;
+          }
+          return null;
+        })
+        .filter((m): m is string => Boolean(m));
+      if (messages.length > 0) {
+        return messages.join('; ');
+      }
+    }
+  }
+  return `Request failed with HTTP ${status}.`;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -52,11 +83,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
-    const detail =
-      typeof payload === 'object' && payload !== null && 'detail' in payload
-        ? String((payload as { detail: unknown }).detail)
-        : `Request failed with HTTP ${response.status}.`;
-    throw new ApiError(response.status, detail);
+    throw new ApiError(response.status, formatApiDetail(payload, response.status));
   }
 
   return payload as T;

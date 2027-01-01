@@ -1,11 +1,13 @@
 import unittest
 
+from fastapi import HTTPException
 from agents.base import Agent, CityContext
 from agents.electricity import ElectricityAgent
 from agents.emergency import EmergencyAgent
 from agents.map_data import PICKUP_MINUTES, get_city_map
 from agents.traffic import TrafficAgent
 from agents.waste import WasteAgent
+import server
 from simulation import run_agent_simulation
 
 
@@ -109,6 +111,87 @@ class AgentSimulationTests(unittest.TestCase):
             result = run_agent_simulation(crisis, coordinated=True, emergency_location="central")
             emerg = next(a for a in result["agents"] if a["id"] == "emergency")
             self.assertNotIn("Preparing", emerg["message"])
+
+
+class LegacyApiHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self._closed = list(server.closed_roads)
+        self._traffic = dict(server.traffic)
+        self._electricity = dict(server.electricity)
+        self._decisions = list(server.decision_log)
+        server.reset_city()
+
+    def tearDown(self):
+        server.closed_roads[:] = self._closed
+        server.traffic.clear()
+        server.traffic.update(self._traffic)
+        server.electricity.clear()
+        server.electricity.update(self._electricity)
+        server.decision_log[:] = self._decisions
+
+    def test_city_endpoint_exposes_extended_fields(self):
+        data = server.get_city()
+        for key in (
+            "junctions",
+            "roads",
+            "closed_roads",
+            "hospitals",
+            "fire_stations",
+            "electricity",
+            "traffic",
+        ):
+            self.assertIn(key, data)
+
+    def test_invalid_road_and_junction_return_404(self):
+        for fn in (server.close_road, server.open_road):
+            with self.assertRaises(HTTPException) as ctx:
+                fn("R999")
+            self.assertEqual(ctx.exception.status_code, 404)
+
+        with self.assertRaises(HTTPException) as ctx:
+            server.set_traffic("R999", 10)
+        self.assertEqual(ctx.exception.status_code, 404)
+
+        with self.assertRaises(HTTPException) as ctx:
+            server.set_power("Z9", 50)
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_negative_traffic_and_out_of_range_power_return_422(self):
+        with self.assertRaises(HTTPException) as ctx:
+            server.set_traffic("R1", -5)
+        self.assertEqual(ctx.exception.status_code, 422)
+
+        for bad_level in (-1, 101):
+            with self.assertRaises(HTTPException) as ctx:
+                server.set_power("A1", bad_level)
+            self.assertEqual(ctx.exception.status_code, 422)
+
+    def test_decision_rejects_duplicate_junctions_and_accepts_valid_route(self):
+        bad = server.Decision(agent="traffic", route=["A1", "A2", "A1", "B2"], reason="loop")
+        self.assertEqual(server.check_decision(bad)["status"], "rejected")
+
+        good = server.Decision(agent="traffic", route=["A1", "A2", "B2"], reason="clear")
+        self.assertEqual(server.check_decision(good)["status"], "accepted")
+        self.assertEqual(len(server.decision_log), 1)
+        self.assertEqual(server.decision_log[0]["agent"], "traffic")
+
+    def test_reset_clears_decision_log_and_is_idempotent(self):
+        server.close_road("R1")
+        server.set_traffic("R1", 55)
+        server.set_power("A1", 20)
+        server.check_decision(server.Decision(agent="emergency", route=["A1", "A2", "B2"]))
+
+        server.reset_city()
+        self.assertEqual(server.closed_roads, [])
+        self.assertEqual(server.decision_log, [])
+        self.assertEqual(server.traffic, server.start_traffic)
+        self.assertEqual(server.electricity, server.start_electricity)
+
+        # Repeated reset remains safe and leaves 9-junction simulation unaffected
+        server.reset_city()
+        sim = run_agent_simulation("both", coordinated=True, emergency_location="north")
+        self.assertEqual(sim["destination"]["hospital"], "North Hospital")
+        self.assertEqual(sim["arrival_minutes"], 24)
 
 
 if __name__ == "__main__":

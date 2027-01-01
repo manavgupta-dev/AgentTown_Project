@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from city_data import roads, closed_roads, hospitals, electricity
 from city_data import junctions
 from city_data import traffic
+from city_data import fire_stations
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -47,13 +48,20 @@ def run_agents(request: AgentRunRequest):
 
 @app.get("/city")
 def get_city():
-    return {"roads": roads, "closed_roads": closed_roads,
-            "hospitals": hospitals, "electricity": electricity}
+    return {
+        "junctions": junctions,
+        "roads": roads,
+        "closed_roads": closed_roads,
+        "hospitals": hospitals,
+        "fire_stations": fire_stations,
+        "electricity": electricity,
+        "traffic": traffic,
+    }
 
 @app.get("/close/{road}")
 def close_road(road: str):
     if road not in roads:
-        return {"error": "No such road"}
+        raise HTTPException(status_code=404, detail="No such road")
     if road not in closed_roads:
         closed_roads.append(road)
     return {"closed_roads": closed_roads}
@@ -74,14 +82,18 @@ def get_route():
 @app.get("/traffic/{road}/{cars}")
 def set_traffic(road: str, cars: int):
     if road not in roads:
-        return {"error": "No such road"}
+        raise HTTPException(status_code=404, detail="No such road")
+    if cars < 0:
+        raise HTTPException(status_code=422, detail="Cars cannot be negative")
     traffic[road] = cars
     return {"traffic": traffic}
 
 @app.get("/power/{junction}/{level}")
 def set_power(junction: str, level: int):
     if junction not in electricity:
-        return {"error": "No such junction"}
+        raise HTTPException(status_code=404, detail="No such junction")
+    if not 0 <= level <= 100:
+        raise HTTPException(status_code=422, detail="Level must be 0 to 100")
     electricity[junction] = level
     shortages = [j for j in electricity if electricity[j] < 50]
     return {"electricity": electricity, "shortages": shortages}
@@ -94,7 +106,7 @@ async def live_city(websocket: WebSocket):
             data = get_city()
             data["traffic"] = traffic
             data["route"] = get_route()["route"]
-            data["decisions"] = decision_log[-5:]   # this is the new line
+            data["decisions"] = decision_log[-5:]   # last 5 accepted decisions
             await websocket.send_json(data)
             await asyncio.sleep(2)      # send every 2 seconds
     except WebSocketDisconnect:
@@ -102,7 +114,12 @@ async def live_city(websocket: WebSocket):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -112,6 +129,8 @@ start_electricity = dict(electricity)
 
 @app.get("/open/{road}")
 def open_road(road: str):
+    if road not in roads:
+        raise HTTPException(status_code=404, detail="No such road")
     if road in closed_roads:
         closed_roads.remove(road)
     return {"closed_roads": closed_roads}
@@ -119,21 +138,31 @@ def open_road(road: str):
 @app.get("/reset")
 def reset_city():
     closed_roads.clear()
+    decision_log.clear()
     traffic.update(start_traffic)
     electricity.update(start_electricity)
     return {"message": "City reset"}
 
 decision_log = []
 
+
+class Decision(BaseModel):
+    agent: str
+    route: list[str]
+    reason: str = ""
+
+
 @app.post("/decision")
-def check_decision(decision: dict):
-    route = decision.get("route") or []
+def check_decision(decision: Decision):
+    route = decision.route
     if not route or route[0] != "A1" or route[-1] != hospitals["City Hospital"]:
         return {"status": "rejected", "why": "Route must go from A1 to the hospital"}
+    if len(route) != len(set(route)):
+        return {"status": "rejected", "why": "Route visits a junction twice"}
     for a, b in zip(route, route[1:]):
         usable = [r for r, ends in roads.items()
                   if set(ends) == {a, b} and r not in closed_roads]
         if not usable:
             return {"status": "rejected", "why": f"No open road from {a} to {b}"}
-    decision_log.append(decision)
+    decision_log.append(decision.model_dump())
     return {"status": "accepted"}

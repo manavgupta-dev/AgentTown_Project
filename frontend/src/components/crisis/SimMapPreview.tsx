@@ -14,6 +14,11 @@ import {
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
+import { buildCityViewModel } from '../../adapters/cityViewModel';
+import {
+  useMissionPlayback,
+  type MissionPhase,
+} from '../../hooks/useMissionPlayback';
 import { formatBackupTarget } from '../../utils/formatters';
 import {
   buildIsoLayout,
@@ -44,28 +49,7 @@ import type {
   EmergencyDistrict,
 } from '../../types/city';
 
-export type MissionPhase =
-  | 'idle'
-  | 'dispatched'
-  | 'to_patient'
-  | 'pickup'
-  | 'to_hospital'
-  | 'arrived';
-
-const PHASE_LABEL: Record<MissionPhase, string> = {
-  idle: 'Ready',
-  dispatched: 'Ambulance Dispatched',
-  to_patient: 'Travelling to Patient',
-  pickup: 'Patient Picked Up',
-  to_hospital: 'Travelling to Hospital',
-  arrived: 'Patient Arrived',
-};
-
-const DISTRICT_FALLBACK_JUNCTION: Record<EmergencyDistrict, string> = {
-  north: 'A2',
-  central: 'B2',
-  south: 'C2',
-};
+export type { MissionPhase };
 
 interface SimMapPreviewProps {
   map: AgentMapResponse;
@@ -104,7 +88,6 @@ const AMBIENT_CAR_DEFS: AmbientCarDef[] = [
   { roadId: 'R12', speed: 0.062, offset: 0.5, direction: 1, color: '#64748b' },
 ];
 
-const MISSION_PLAYBACK_MS = 6400;
 const MIN_ZOOM = 0.8;
 const MAX_ZOOM = 2.2;
 
@@ -153,66 +136,49 @@ export function SimMapPreview({
   // Hover tooltip
   const [tooltip, setTooltip] = useState<{ info: TooltipInfo; x: number; y: number } | null>(null);
 
-  // Animations (single mission controller!)
-  const [ambientClock, setAmbientClock] = useState(0);
-  const [missionProgress, setMissionProgress] = useState(0);
-  const [missionPhase, setMissionPhase] = useState<MissionPhase>('idle');
-  const [localReplayNonce, setLocalReplayNonce] = useState(0);
-  const lastPhaseRef = useRef<MissionPhase>('idle');
-  const lastMissionKeyRef = useRef<string>('');
-  const phaseCallbackRef = useRef(onMissionPhaseChange);
-  phaseCallbackRef.current = onMissionPhaseChange;
-
-  const setPhaseSafe = useCallback((next: MissionPhase) => {
-    if (lastPhaseRef.current === next) return;
-    lastPhaseRef.current = next;
-    setMissionPhase(next);
-    phaseCallbackRef.current?.(next);
-  }, []);
-
-  // Derive active crisis state from backend result when present, else preview selected scenario
-  const isBlackout = result
-    ? result.crisis === 'blackout' || result.crisis === 'both'
-    : scenario === 'blackout' || scenario === 'both';
-
-  const activeClosedRoads = useMemo(
+  // Shared renderer-independent City View Model (ready for both 2.5D SVG & future 3D)
+  const vm = useMemo(
     () =>
-      new Set(
-        result
-          ? result.closed_roads
-          : scenario === 'closure' || scenario === 'both'
-            ? ['R1']
-            : [],
-      ),
-    [result, scenario],
+      buildCityViewModel({
+        map,
+        scenario,
+        emergencyDistrict,
+        result,
+        missionId,
+      }),
+    [map, scenario, emergencyDistrict, result, missionId],
   );
 
-  // Stage 1 (Station -> Patient) and Stage 2 (Patient -> Hospital)
-  const stage1Nodes = useMemo(
-    () => result?.mission?.stage1.nodes ?? [],
-    [result],
+  // Shared single mission playback controller (decoupled from SVG/3D & replay ticks)
+  const playback = useMissionPlayback({
+    missionId,
+    hasValidMission: vm.mission.hasResult,
+    onPhaseChange: onMissionPhaseChange,
+  });
+
+  // Ambient decorative traffic animation clock
+  const [ambientClock, setAmbientClock] = useState(0);
+
+  const isBlackout = vm.crisis.isBlackout;
+  const activeClosedRoads = useMemo(
+    () => new Set(vm.crisis.closedRoads),
+    [vm.crisis.closedRoads],
   );
+  const stage1Nodes = vm.mission.stage1.nodes;
   const stage1Roads = useMemo(
-    () => new Set(result?.mission?.stage1.roads ?? []),
-    [result],
+    () => new Set(vm.mission.stage1.roads),
+    [vm.mission.stage1.roads],
   );
-  const stage2Nodes = useMemo(
-    () => result?.mission?.stage2.nodes ?? [],
-    [result],
-  );
+  const stage2Nodes = vm.mission.stage2.nodes;
   const stage2Roads = useMemo(
-    () => new Set(result?.mission?.stage2.roads ?? []),
-    [result],
+    () => new Set(vm.mission.stage2.roads),
+    [vm.mission.stage2.roads],
   );
-
   const routeRoads = useMemo(
-    () => new Set(result?.route.roads ?? []),
-    [result],
+    () => new Set(vm.mission.combinedRoads),
+    [vm.mission.combinedRoads],
   );
-  const routeNodes = useMemo(
-    () => result?.route.nodes ?? [],
-    [result],
-  );
+  const routeNodes = vm.mission.combinedNodes;
 
   const stage1Points = useMemo<Point2D[]>(
     () =>
@@ -244,52 +210,13 @@ export function SimMapPreview({
     [stage2Points],
   );
 
-  // Active patient location junction (from result if simulated, else selected preview)
-  const patientJunction = useMemo(() => {
-    if (result?.emergency?.junction) return result.emergency.junction;
-    const found = map.emergency_locations?.find(
-      (loc) => loc.district === emergencyDistrict,
-    );
-    return found?.junction ?? DISTRICT_FALLBACK_JUNCTION[emergencyDistrict];
-  }, [result, map.emergency_locations, emergencyDistrict]);
-
-  const patientLabel = useMemo(() => {
-    if (result?.emergency?.label) return result.emergency.label;
-    const found = map.emergency_locations?.find(
-      (loc) => loc.district === emergencyDistrict,
-    );
-    return found?.label ?? 'Patient Location';
-  }, [result, map.emergency_locations, emergencyDistrict]);
-
+  const patientJunction = vm.emergency.junction;
+  const patientLabel = vm.emergency.label;
   const patientPt = layout.junctionPoints[patientJunction];
-
-  // Derive North Hospital backup power state strictly from backend response
-  const northHospitalBackedUp = Boolean(
-    result && isBlackout && result.backup_target === 'North Hospital',
-  );
-  const northHospitalOutage = Boolean(
-    isBlackout && (!result || result.backup_target !== 'North Hospital'),
-  );
-
-  // Derive waste truck clearance strictly from backend WasteAgent report
-  const wasteReport = result?.agents.find((a) => a.id === 'waste');
-  const wasteStatus = useMemo<{
-    visible: boolean;
-    cleared: boolean;
-    message: string;
-  }>(() => {
-    if (!result || !wasteReport) {
-      return { visible: false, cleared: false, message: '' };
-    }
-    const msg = wasteReport.message.toLowerCase();
-    if (msg.includes('obstruct') || msg.includes('remained on')) {
-      return { visible: true, cleared: false, message: wasteReport.message };
-    }
-    if (msg.includes('pulled aside') || msg.includes('clear')) {
-      return { visible: true, cleared: true, message: wasteReport.message };
-    }
-    return { visible: false, cleared: false, message: wasteReport.message };
-  }, [result, wasteReport]);
+  const northHospitalBackedUp = vm.crisis.northHospitalBackedUp;
+  const northHospitalOutage = vm.crisis.northHospitalOutage;
+  const wasteStatus = vm.waste;
+  const missionPhase = playback.phase;
 
   // Continuous ambient traffic loop (decorative only)
   useEffect(() => {
@@ -302,60 +229,6 @@ export function SimMapPreview({
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, []);
-
-  /**
-   * SINGLE two-stage mission animation controller.
-   * Fires ONLY when missionId > 0 changes (Start Simulation or explicit Replay)
-   * or localReplayNonce increments. Never auto-restarts on state updates, mode
-   * switching, comparison runs, or replay ticks.
-   */
-  useEffect(() => {
-    if (missionId === 0 || !result || (stage1Points.length === 0 && stage2Points.length === 0)) {
-      lastMissionKeyRef.current = '';
-      setMissionProgress(0);
-      setPhaseSafe('idle');
-      return;
-    }
-
-    const missionKey = `${missionId}-${localReplayNonce}`;
-    // If this exact mission already completed (e.g. toggling Simple/Advanced), keep ambulance parked!
-    if (lastMissionKeyRef.current === missionKey) {
-      return;
-    }
-    lastMissionKeyRef.current = missionKey;
-
-    let rafId = 0;
-    let cancelled = false;
-    setMissionProgress(0);
-    setPhaseSafe('dispatched');
-    const start = performance.now();
-
-    const step = (now: number) => {
-      if (cancelled) return;
-      const p = Math.min((now - start) / MISSION_PLAYBACK_MS, 1);
-      setMissionProgress(p);
-
-      if (p < 0.05) {
-        setPhaseSafe('dispatched');
-      } else if (p < 0.44) {
-        setPhaseSafe('to_patient');
-      } else if (p < 0.58) {
-        setPhaseSafe('pickup');
-      } else if (p < 1) {
-        setPhaseSafe('to_hospital');
-      } else {
-        setPhaseSafe('arrived');
-        return; // Stop permanently at destination hospital!
-      }
-      rafId = window.requestAnimationFrame(step);
-    };
-
-    rafId = window.requestAnimationFrame(step);
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(rafId);
-    };
-  }, [missionId, localReplayNonce, result, stage1Points, stage2Points, setPhaseSafe]);
 
   // Hover handlers
   const handleHover: HoverHandler = useCallback((info: TooltipInfo, e: MouseEvent) => {
@@ -424,30 +297,27 @@ export function SimMapPreview({
   const islW = layout.toIso(-pad, layout.rows - 1 + pad);
   const slabDepth = 26;
 
-  // Ambulance sampled position & heading across the two-stage mission
+  // Ambulance sampled position & heading from shared playback controller
   const ambulancePose = useMemo(() => {
-    if (!result || !result.mission || missionId === 0) return null;
-    if (missionProgress < 0.05) {
-      return stage1Points.length >= 2 ? samplePolyline(stage1Points, 0) : null;
+    if (playback.segment === 'none') return null;
+    if (playback.segment === 'stage1') {
+      return stage1Points.length >= 2
+        ? samplePolyline(stage1Points, playback.segmentProgress)
+        : null;
     }
-    if (missionProgress < 0.44) {
-      const localT = (missionProgress - 0.05) / (0.44 - 0.05);
-      const eased = localT < 0.5 ? 2 * localT * localT : 1 - (-2 * localT + 2) ** 2 / 2;
-      return stage1Points.length >= 2 ? samplePolyline(stage1Points, eased) : null;
-    }
-    if (missionProgress < 0.58) {
+    if (playback.segment === 'pickup') {
       return stage2Points.length >= 1
         ? { ...stage2Points[0], angleDeg: 0 }
         : stage1Points.length >= 1
           ? { ...stage1Points[stage1Points.length - 1], angleDeg: 0 }
           : null;
     }
-    const localT = Math.min((missionProgress - 0.58) / (1 - 0.58), 1);
-    const eased = localT < 0.5 ? 2 * localT * localT : 1 - (-2 * localT + 2) ** 2 / 2;
-    return stage2Points.length >= 2 ? samplePolyline(stage2Points, eased) : null;
-  }, [result, missionId, missionProgress, stage1Points, stage2Points]);
+    return stage2Points.length >= 2
+      ? samplePolyline(stage2Points, playback.segmentProgress)
+      : null;
+  }, [playback.segment, playback.segmentProgress, stage1Points, stage2Points]);
 
-  const patientPickedUp = missionPhase === 'pickup' || missionPhase === 'to_hospital' || missionPhase === 'arrived';
+  const patientPickedUp = playback.patientPickedUp;
 
   // R10 road points for backend waste truck placement
   const r10 = map.roads.find((r) => r.id === 'R10');
@@ -494,7 +364,7 @@ export function SimMapPreview({
                     : 'border-cyan-400/45 bg-cyan-950/90 text-cyan-200'
               }`}
             >
-              {PHASE_LABEL[missionPhase]}
+              {playback.phaseLabel}
             </span>
           )}
           {isBlackout && (
@@ -549,7 +419,7 @@ export function SimMapPreview({
               if (onReplayMission) {
                 onReplayMission();
               } else {
-                setLocalReplayNonce((n) => n + 1);
+                playback.replay();
               }
             }}
             title="Replay completed ambulance mission (no backend request)"

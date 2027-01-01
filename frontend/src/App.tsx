@@ -1,10 +1,16 @@
-import { useCallback, useState } from 'react';
+import { lazy, Suspense, useCallback, useState } from 'react';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
+import { LoadingState } from './components/ui/LoadingState';
 import { useCitySocket } from './hooks/useCitySocket';
 import { CrisisSimulatorView } from './views/CrisisSimulatorView';
-import { LiveMonitorView } from './views/LiveMonitorView';
 import type { ConnectionState, ViewId } from './types/city';
+
+const LiveMonitorView = lazy(() =>
+  import('./views/LiveMonitorView').then((mod) => ({
+    default: mod.LiveMonitorView,
+  })),
+);
 
 export function App() {
   const [activeView, setActiveView] = useState<ViewId>('crisis-simulator');
@@ -41,9 +47,7 @@ export function App() {
         ? 'Connected'
         : apiState === 'connecting'
           ? 'Connecting…'
-          : apiState === 'error'
-            ? 'Offline'
-            : 'Offline'
+          : 'Offline'
       : wsStatus === 'connected'
         ? 'Live (2s)'
         : wsStatus === 'connecting'
@@ -82,13 +86,22 @@ export function App() {
               refreshToken={refreshToken}
             />
           ) : (
-            <LiveMonitorView
-              wsData={wsData}
-              wsStatus={wsStatus}
-              wsError={wsError}
-              lastUpdated={wsLastUpdated}
-              onReconnect={reconnectWs}
-            />
+            <Suspense
+              fallback={
+                <LoadingState
+                  label="Loading Live Monitor…"
+                  sublabel="Preparing real-time 4-junction grid telemetry"
+                />
+              }
+            >
+              <LiveMonitorView
+                wsData={wsData}
+                wsStatus={wsStatus}
+                wsError={wsError}
+                lastUpdated={wsLastUpdated}
+                onReconnect={reconnectWs}
+              />
+            </Suspense>
           )}
         </main>
       </div>

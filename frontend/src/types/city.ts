@@ -124,12 +124,15 @@ export interface AgentRunResponse {
 /** Map of road ID (e.g. "R1") to endpoint junction pair [start, end] */
 export type LegacyRoadsMap = Record<string, [string, string]>;
 
-/** Response from GET /city */
+/** Response from GET /city (legacy 4-junction model) */
 export interface LegacyCityResponse {
+  junctions?: string[];
   roads: LegacyRoadsMap;
   closed_roads: string[];
   hospitals: Record<string, string>;
+  fire_stations?: Record<string, string>;
   electricity: Record<string, number>;
+  traffic?: Record<string, number>;
 }
 
 /** Response from GET /route */
@@ -162,12 +165,11 @@ export interface LegacyResetResponse {
   message: string;
 }
 
-/** Request body for POST /decision */
+/** Request body for POST /decision (matches backend Decision Pydantic model) */
 export interface LegacyDecisionRequest {
+  agent: string;
   route: string[];
-  agent?: string;
   reason?: string;
-  [key: string]: unknown;
 }
 
 /** Response from POST /decision */
