@@ -32,6 +32,7 @@ CrisisId = Literal[
     "hospital_overcapacity",
     "waste_crisis",
     "citywide_disaster",
+    "custom",
 ]
 
 HazardType = Literal[
@@ -442,3 +443,139 @@ def effective_road_congestion(
     if traffic_mitigation_active:
         return max(0, raw - TRAFFIC_MITIGATION_MINUTES)
     return raw
+
+
+CUSTOM_HAZARD_KEYS: tuple[HazardType, ...] = (
+    "traffic_congestion",
+    "road_closure",
+    "blackout",
+    "urban_flooding",
+    "building_fire",
+    "hospital_overcapacity",
+    "waste_crisis",
+)
+
+CUSTOM_HAZARD_LABELS: dict[str, str] = {
+    "traffic_congestion": "Traffic",
+    "road_closure": "Road Block",
+    "blackout": "Power Outage",
+    "urban_flooding": "Flooding",
+    "building_fire": "Fire",
+    "hospital_overcapacity": "Hospital Full",
+    "waste_crisis": "Waste",
+}
+
+
+def compose_custom_crisis(
+    profile: CityProfile,
+    hazards: dict[str, bool],
+) -> CrisisDefinition:
+    """
+    Deterministically compose a Custom CrisisDefinition by reusing existing
+    profile preset definitions with strict deduplication (no doubled penalties).
+    """
+    unknown = set(hazards.keys()) - set(CUSTOM_HAZARD_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Unsupported custom hazard flag(s): {', '.join(sorted(unknown))}."
+        )
+
+    presets = get_profile_crises(profile)
+    selected_keys = [k for k in CUSTOM_HAZARD_KEYS if hazards.get(k)]
+
+    if not selected_keys:
+        return CrisisDefinition(
+            id="custom",
+            label="Custom Crisis (None)",
+            short_description="No custom hazards selected",
+            group="advanced",
+            severity="none",
+            waste_conflict_roads=profile.waste_blocked_roads,
+            waste_delay_minutes=3,
+        )
+
+    preset_map: dict[str, CrisisId] = {
+        "traffic_congestion": "traffic_congestion",
+        "road_closure": "closure",
+        "blackout": "blackout",
+        "urban_flooding": "urban_flooding",
+        "building_fire": "building_fire",
+        "hospital_overcapacity": "hospital_overcapacity",
+        "waste_crisis": "waste_crisis",
+    }
+
+    blackout = False
+    closed_roads: set[str] = set()
+    flood_closed_roads: set[str] = set()
+    congestion_delays: dict[str, int] = {}
+    flood_delays: dict[str, int] = {}
+    unavailable_hospitals: set[str] = set()
+    waste_conflict_roads: set[str] = set()
+    waste_delay_minutes = 3
+    fire_junction: str | None = None
+    fire_label: str | None = None
+    affected_districts: list[str] = []
+    traffic_mitigation_enabled = False
+
+    for key in selected_keys:
+        src = presets[preset_map[key]]
+        blackout = blackout or src.blackout
+        closed_roads.update(src.closed_roads)
+        flood_closed_roads.update(src.flood_closed_roads)
+        # Prevent duplicate additive penalties: take max per road, never sum
+        for rid, delay in src.congestion_delays.items():
+            congestion_delays[rid] = max(congestion_delays.get(rid, 0), delay)
+        for rid, delay in src.flood_delays.items():
+            flood_delays[rid] = max(flood_delays.get(rid, 0), delay)
+        unavailable_hospitals.update(src.unavailable_hospitals)
+        if key == "waste_crisis":
+            waste_conflict_roads.update(src.waste_conflict_roads)
+            waste_delay_minutes = max(waste_delay_minutes, src.waste_delay_minutes)
+        if src.fire_junction and fire_junction is None:
+            fire_junction = src.fire_junction
+            fire_label = src.fire_label
+        if src.traffic_mitigation_enabled:
+            traffic_mitigation_enabled = True
+        for dist in src.affected_districts:
+            if dist not in affected_districts:
+                affected_districts.append(dist)
+
+    # Disjointness: a closed or flood-closed road never carries a partial delay penalty
+    all_closed = closed_roads | flood_closed_roads
+    flood_delays = {r: d for r, d in flood_delays.items() if r not in all_closed}
+    congestion_delays = {r: d for r, d in congestion_delays.items() if r not in all_closed}
+    closed_only = closed_roads - flood_closed_roads
+
+    if not waste_conflict_roads:
+        waste_conflict_roads = set(profile.waste_blocked_roads)
+
+    count = len(selected_keys)
+    severity: CrisisSeverity
+    if count >= 5:
+        severity = "critical"
+    elif count >= 3 or blackout or "urban_flooding" in selected_keys or "building_fire" in selected_keys:
+        severity = "high"
+    else:
+        severity = "medium"
+
+    short_labels = [CUSTOM_HAZARD_LABELS[k] for k in selected_keys]
+    return CrisisDefinition(
+        id="custom",
+        label=f"Custom ({', '.join(short_labels)})",
+        short_description=f"{count} combined hazard(s): {', '.join(short_labels)}",
+        group="advanced",
+        severity=severity,
+        hazard_types=tuple(selected_keys),
+        affected_districts=tuple(affected_districts),
+        blackout=blackout,
+        closed_roads=frozenset(closed_only),
+        flood_closed_roads=frozenset(flood_closed_roads),
+        congestion_delays=congestion_delays,
+        flood_delays=flood_delays,
+        unavailable_hospitals=frozenset(unavailable_hospitals),
+        waste_conflict_roads=frozenset(waste_conflict_roads),
+        waste_delay_minutes=waste_delay_minutes,
+        fire_junction=fire_junction,
+        fire_label=fire_label,
+        traffic_mitigation_enabled=traffic_mitigation_enabled,
+    )

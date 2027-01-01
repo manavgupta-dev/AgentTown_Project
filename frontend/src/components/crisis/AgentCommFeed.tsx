@@ -34,6 +34,10 @@ const FILTER_OPTIONS: Array<{ id: CityActorId | 'all'; label: string }> = [
   { id: 'electricity', label: 'Electricity' },
   { id: 'traffic', label: 'Traffic' },
   { id: 'waste', label: 'Waste' },
+  { id: 'hospital', label: 'Hospital' },
+  { id: 'fire', label: 'Fire' },
+  { id: 'weather', label: 'Weather' },
+  { id: 'infrastructure', label: 'Infra' },
 ];
 
 const TONE_STYLES: Record<ParsedSimulationEvent['tone'], string> = {
@@ -292,6 +296,33 @@ export function AgentCommFeed({
                           )}
                         </div>
                       ))}
+                      {(result.snapshot?.decisions ?? [])
+                        .filter((d) => ev.actors.includes(d.source_agent as CityActorId))
+                        .slice(0, 2)
+                        .map((dec) => {
+                          const rejected = dec.alternatives.filter((a) => !a.selected);
+                          return (
+                            <div
+                              key={dec.id}
+                              className="rounded-lg border border-cyan-500/20 bg-slate-950/80 p-2"
+                            >
+                              <p className="font-mono text-[9.5px] text-cyan-300">
+                                {dec.source_agent} · {dec.selected_action}
+                              </p>
+                              <p className="mt-0.5 text-slate-300">{dec.reason}</p>
+                              {rejected.length > 0 && (
+                                <p className="mt-0.5 text-[10px] text-slate-400">
+                                  Rejected: {rejected.map((r) => r.label).join(', ')}
+                                </p>
+                              )}
+                              {dec.outcome && (
+                                <p className="mt-0.5 text-[10px] text-emerald-300">
+                                  Outcome: {dec.outcome}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
                       {ev.triggersAmbulance && (
                         <p className="font-mono text-[10px] text-emerald-300">
                           Outcome: {result.route.nodes.join(' → ')} via {result.route.roads.join(', ')} ({result.arrival_minutes} min)

@@ -14,7 +14,7 @@ no fabricated conversations, confidence scores, or LLM reasoning claims.
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 SCHEMA_VERSION = "2.0"
@@ -46,6 +46,7 @@ CrisisPreset = Literal[
     "hospital_overcapacity",
     "waste_crisis",
     "citywide_disaster",
+    "custom",
 ]
 EmergencyDistrictId = Literal["north", "central", "south", "west", "east"]
 
@@ -125,10 +126,25 @@ class CrisisRecord(BaseModel):
     description: str
 
 
+class CustomCrisisHazards(BaseModel):
+    """Toggleable hazard flags for Custom Crisis Builder (reuses existing presets)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    traffic_congestion: bool = False
+    road_closure: bool = False
+    blackout: bool = False
+    urban_flooding: bool = False
+    building_fire: bool = False
+    hospital_overcapacity: bool = False
+    waste_crisis: bool = False
+
+
 class ScenarioConfig(BaseModel):
     """
-    Validated input contract for the existing crisis presets across
-    supported modern city profiles. Rejects unknown/unsupported fields (extra='forbid').
+    Validated input contract for the existing crisis presets (and optional custom
+    hazard combinations) across supported modern city profiles.
+    Rejects unknown/unsupported fields (extra='forbid').
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -138,6 +154,15 @@ class ScenarioConfig(BaseModel):
     coordinated: bool = True
     emergency_location: EmergencyDistrictId = "central"
     patient_severity: PatientSeverity = "urgent"
+    custom_hazards: CustomCrisisHazards | None = None
+
+    @model_validator(mode="after")
+    def _validate_custom_hazards(self) -> "ScenarioConfig":
+        if self.crisis == "custom" and self.custom_hazards is None:
+            raise ValueError("custom_hazards is required when crisis is 'custom'.")
+        if self.crisis != "custom" and self.custom_hazards is not None:
+            raise ValueError("custom_hazards may only be provided when crisis is 'custom'.")
+        return self
 
 
 class MissionLeg(BaseModel):
@@ -223,6 +248,7 @@ class SimulationMetrics(BaseModel):
     transport_minutes: int | None = Field(default=None, ge=0)
     total_mission_minutes: int | None = Field(default=None, ge=0)
     mission_status: Literal["succeeded", "failed"] = "succeeded"
+    health_score: float | None = Field(default=None, ge=0, le=100)
 
 
 class CitySnapshot(BaseModel):

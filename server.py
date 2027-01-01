@@ -45,6 +45,11 @@ def run_agents(request: AgentRunRequest):
             request.emergency_location,
             request.profile,
             patient_severity=request.patient_severity,
+            custom_hazards=(
+                request.custom_hazards.model_dump()
+                if request.custom_hazards is not None
+                else None
+            ),
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

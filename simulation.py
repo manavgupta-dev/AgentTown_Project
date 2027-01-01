@@ -19,12 +19,14 @@ from agents.contracts import (
 from agents.coordinator import CityCoordinator
 from agents.crises import (
     TRAFFIC_MITIGATION_MINUTES,
+    compose_custom_crisis,
     effective_road_congestion,
     get_crisis_definition,
 )
 from agents.electricity import ElectricityAgent
 from agents.emergency import EmergencyAgent
 from agents.fire import FireRescueAgent
+from agents.health import compute_city_health_score
 from agents.hospital import (
     DEFAULT_PATIENT_SEVERITY,
     HospitalAgent,
@@ -292,7 +294,8 @@ def _build_crisis_records(profile, cdef) -> list[CrisisRecord]:
             )
         )
     if cdef.id == "waste_crisis" or (
-        cdef.id == "citywide_disaster" and cdef.waste_conflict_roads
+        (cdef.id == "citywide_disaster" or "waste_crisis" in cdef.hazard_types)
+        and cdef.waste_conflict_roads
     ):
         crises.append(
             CrisisRecord(
@@ -316,13 +319,21 @@ def run_agent_simulation(
     profile_id: str = DEFAULT_CITY_PROFILE,
     patient_severity: str = DEFAULT_PATIENT_SEVERITY,
     *,
+    custom_hazards: dict[str, bool] | None = None,
     _override_closed_roads: frozenset[str] | None = None,
     _override_unavailable_hospitals: frozenset[str] | None = None,
     _override_exhausted_icu: frozenset[str] | None = None,
     _override_exhausted_general: frozenset[str] | None = None,
 ) -> dict:
     profile = get_city_profile(profile_id)
-    cdef = get_crisis_definition(profile, crisis_name)
+    if crisis_name == "custom":
+        if custom_hazards is None:
+            raise ValueError("custom_hazards is required when crisis is 'custom'.")
+        cdef = compose_custom_crisis(profile, custom_hazards)
+    else:
+        if custom_hazards is not None:
+            raise ValueError("custom_hazards may only be provided when crisis is 'custom'.")
+        cdef = get_crisis_definition(profile, crisis_name)
     required_pool = resolve_required_pool(patient_severity)
 
     location_key = emergency_location or profile.default_emergency_district
@@ -533,6 +544,23 @@ def run_agent_simulation(
             outcome="failed",
         )
         powered_count = sum(1 for f in facilities if f.kind == "hospital" and f.powered)
+        final_states_fail = [
+            hosp_states[h["junction"]].to_dict() for h in profile.hospitals
+        ]
+        health_score_fail = compute_city_health_score(
+            total_roads=len(profile.roads),
+            closed_roads_count=len(closed_roads),
+            total_hospitals=len(profile.hospitals),
+            powered_hospitals_count=powered_count,
+            blackout=blackout,
+            backup_target=backup_target,
+            hospital_states_final=final_states_fail,
+            required_resource=required_pool,
+            mission_status="failed",
+            total_mission_minutes=None,
+            unresolved_hazards=unresolved_hazards,
+            fire_status=fire_response["status"],
+        )
         snapshot = CitySnapshot(
             schema_version=SCHEMA_VERSION,
             source_model=profile.source_model,
@@ -552,6 +580,7 @@ def run_agent_simulation(
                 transport_minutes=None,
                 total_mission_minutes=None,
                 mission_status="failed",
+                health_score=health_score_fail["score"],
             ),
         )
         return {
@@ -564,9 +593,7 @@ def run_agent_simulation(
             "required_resource": required_pool,
             "hospital_agent": asdict(hospital_report),
             "hospital_states_initial": hospital_states_initial,
-            "hospital_states_final": [
-                hosp_states[h["junction"]].to_dict() for h in profile.hospitals
-            ],
+            "hospital_states_final": final_states_fail,
             "hospital_evaluations": hospital_evaluations_fail,
             "reservation": failed_reservation.to_dict(),
             "fire_agent": asdict(fire_report),
@@ -575,6 +602,7 @@ def run_agent_simulation(
             "weather_assessment": weather_assessment,
             "infrastructure_agent": asdict(infra_report),
             "infrastructure_assessment": infra_assessment,
+            "health_score": health_score_fail,
             "mission_status": "failed",
             "failure_reason": failure_reason,
             "coordinated": coordinated,
@@ -1389,6 +1417,20 @@ def run_agent_simulation(
     )
 
     powered_count = sum(1 for f in facilities if f.kind == "hospital" and f.powered)
+    health_score = compute_city_health_score(
+        total_roads=len(profile.roads),
+        closed_roads_count=len(closed_roads),
+        total_hospitals=len(profile.hospitals),
+        powered_hospitals_count=powered_count,
+        blackout=blackout,
+        backup_target=backup_target,
+        hospital_states_final=hospital_states_final,
+        required_resource=required_pool,
+        mission_status="succeeded",
+        total_mission_minutes=arrival_minutes,
+        unresolved_hazards=unresolved_hazards,
+        fire_status=fire_response["status"],
+    )
     snapshot = CitySnapshot(
         schema_version=SCHEMA_VERSION,
         source_model=profile.source_model,
@@ -1408,6 +1450,7 @@ def run_agent_simulation(
             transport_minutes=transport_minutes,
             total_mission_minutes=arrival_minutes,
             mission_status="succeeded",
+            health_score=health_score["score"],
         ),
     )
 
@@ -1436,6 +1479,7 @@ def run_agent_simulation(
         "weather_assessment": weather_assessment,
         "infrastructure_agent": asdict(infra_report),
         "infrastructure_assessment": infra_assessment,
+        "health_score": health_score,
         "mission_status": "succeeded",
         "failure_reason": None,
         "coordinated": coordinated,

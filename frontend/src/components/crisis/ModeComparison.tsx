@@ -118,6 +118,13 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
   const maxEta = Math.max(indEta ?? 0, coordEta ?? 0, 10);
   const summary = buildSummary(independent, coordinated, timeSaved);
 
+  const coordHealth = coordinated.health_score?.score ?? null;
+  const indHealth = independent.health_score?.score ?? null;
+  const healthDelta =
+    coordHealth !== null && indHealth !== null
+      ? Number((coordHealth - indHealth).toFixed(1))
+      : null;
+
   const formatBackup = formatBackupTarget;
 
   return (
@@ -176,6 +183,35 @@ export function ModeComparison({ comparison, onDismiss }: ModeComparisonProps) {
       <p className="mt-3.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-4 py-2.5 text-xs leading-relaxed text-slate-200">
         {summary}
       </p>
+
+      {/* Simulated City Health Index ON vs OFF strip */}
+      {indHealth !== null && coordHealth !== null && healthDelta !== null && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3.5 py-2 text-xs">
+          <span className="font-semibold text-slate-300">
+            Simulated City Health Index (0–100)
+          </span>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <span className="text-slate-400">
+              OFF: <strong className="text-slate-200">{indHealth.toFixed(1)}</strong>
+            </span>
+            <span className="text-emerald-300">
+              ON: <strong>{coordHealth.toFixed(1)}</strong>
+            </span>
+            <span
+              className={cn(
+                'rounded-full border px-2 py-0.5 text-[10px] font-bold',
+                healthDelta > 0
+                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                  : healthDelta < 0
+                    ? 'border-rose-500/35 bg-rose-500/15 text-rose-300'
+                    : 'border-slate-700 bg-slate-800 text-slate-300',
+              )}
+            >
+              {healthDelta > 0 ? `+${healthDelta.toFixed(1)}` : healthDelta.toFixed(1)} pts
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Main Split: Compact Horizontal Bar Chart + Side-by-Side Metrics */}
       <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">

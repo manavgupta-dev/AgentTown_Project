@@ -285,3 +285,27 @@ Representative additive `snapshot` excerpt:
   ]
 }
 ```
+
+---
+
+## Final City Intelligence Upgrade (Custom Crisis, Health Index & Explanations)
+
+### Custom Crisis Builder (`crisis: "custom"`)
+Users can toggle any combination of the 7 supported hazards (`traffic_congestion`, `road_closure`, `blackout`, `urban_flooding`, `building_fire`, `hospital_overcapacity`, `waste_crisis`) inside the collapsible **Custom Crisis** section of the control sidebar.
+- Reuses existing profile preset definitions (`agents/crises.py -> compose_custom_crisis`).
+- Deduplicates overlapping modifiers (`max()` per road for congestion/flood delays; closed roads never carry partial delay penalties).
+- Activates Fire & Rescue, Weather, Infrastructure, Hospital, Electricity, Traffic, Waste, and Emergency agents strictly based on actual configured hazards.
+- Validates strictly via `ScenarioConfig.custom_hazards` (`extra="forbid"`, required when `crisis == "custom"`, rejected on presets).
+
+### Simulated City Health Index (`0–100`, `agents/health.py`)
+Deterministic index computed identically for Teamwork ON and OFF:
+- **Road Accessibility (`25%`):** `25 × (open_roads / total_roads)`
+- **Power Availability (`20%`):** `20 × (powered_hospitals / total_hospitals) × signal_factor` (`0.75` if blackout and signals unpowered, else `1.0`)
+- **Hospital Readiness (`20%`):** `20 × (0.6 × eligible_ratio + 0.4 × required_bed_avail_ratio)`
+- **Emergency Mission Performance (`25%`):** `0.0` if failed or missing ETA; else `25 × clamp(1 − max(0, total_minutes − 12) / 30, 0, 1)`
+- **Hazard Containment (`10%`):** `max(0, 10 − 2.5 × unresolved_hazards_count)` (contained fires excluded)
+
+Grades: `Healthy` (≥ 85), `Strained` (≥ 65), `Degraded` (≥ 40), `Critical` (< 40). Shown in the dashboard card and compared ON vs OFF inside **Compare Results**.
+
+### Agent Decision Explanations
+Advanced Mode displays a collapsible **Agent Decision Explanations** panel and enriched **Agent Communication Feed** drawers populated directly from `snapshot.decisions[]` (responsible agent, selected action, reason, rejected alternatives, and actual outcome). No fabricated reasoning or LLM claims.

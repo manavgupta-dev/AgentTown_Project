@@ -38,6 +38,8 @@ import {
   type RunHistoryEntry,
 } from '../components/crisis/RunHistoryTable';
 import { CityViewport } from '../components/crisis/CityViewport';
+import { CityHealthScoreCard } from '../components/crisis/CityHealthScoreCard';
+import { AgentDecisionExplanations } from '../components/crisis/AgentDecisionExplanations';
 import { HospitalResourcesPanel } from '../components/crisis/HospitalResourcesPanel';
 import {
   FIRE_PHASE_LABEL,
@@ -61,6 +63,7 @@ import type {
   CityProfileId,
   ConnectionState,
   CrisisScenario,
+  CustomCrisisHazards,
   EmergencyDistrict,
   PatientSeverity,
 } from '../types/city';
@@ -243,7 +246,41 @@ const AGENT_ORDER: AgentId[] = ['emergency', 'traffic', 'electricity', 'waste'];
 const REPLAY_INTERVAL_MS = 1100;
 const MAX_HISTORY_ITEMS = 40;
 
-function getScenarioLabel(value: CrisisScenario): string {
+const DEFAULT_CUSTOM_HAZARDS: CustomCrisisHazards = {
+  traffic_congestion: false,
+  road_closure: false,
+  blackout: false,
+  urban_flooding: false,
+  building_fire: false,
+  hospital_overcapacity: false,
+  waste_crisis: false,
+};
+
+const CUSTOM_HAZARD_OPTIONS: Array<{
+  key: keyof CustomCrisisHazards;
+  label: string;
+}> = [
+  { key: 'traffic_congestion', label: 'Traffic congestion' },
+  { key: 'road_closure', label: 'Road blockage' },
+  { key: 'blackout', label: 'Power outage' },
+  { key: 'urban_flooding', label: 'Urban flooding' },
+  { key: 'building_fire', label: 'Building fire' },
+  { key: 'hospital_overcapacity', label: 'Hospital overcapacity' },
+  { key: 'waste_crisis', label: 'Waste obstruction' },
+];
+
+function formatCustomLabel(hazards: CustomCrisisHazards): string {
+  const active = CUSTOM_HAZARD_OPTIONS.filter((o) => hazards[o.key]).map((o) => o.label);
+  return active.length > 0 ? `Custom (${active.join(', ')})` : 'Custom (None)';
+}
+
+function getScenarioLabel(
+  value: CrisisScenario,
+  customHazards?: CustomCrisisHazards,
+): string {
+  if (value === 'custom') {
+    return customHazards ? formatCustomLabel(customHazards) : 'Custom Crisis';
+  }
   return SCENARIO_OPTIONS.find((s) => s.value === value)?.label ?? value;
 }
 
@@ -261,10 +298,14 @@ function makeHistoryEntry(
   fallbackProfile: CityProfileId,
 ): RunHistoryEntry {
   const loc = response.emergency?.label ? ` · ${response.emergency.label}` : '';
+  const baseLabel =
+    response.crisis === 'custom' && response.crisis_meta?.label
+      ? response.crisis_meta.label
+      : getScenarioLabel(response.crisis);
   return {
     id: `${Date.now()}-${idSuffix}-${Math.random().toString(36).slice(2, 6)}`,
     profileLabel: getProfileShortLabel(response.profile ?? fallbackProfile),
-    scenarioLabel: `${getScenarioLabel(response.crisis)}${loc}`,
+    scenarioLabel: `${baseLabel}${loc}`,
     patientSeverity: response.patient_severity ?? 'urgent',
     coordinated: response.coordinated,
     missionStatus: response.mission_status ?? 'succeeded',
@@ -288,6 +329,10 @@ export function CrisisSimulatorView({
   const [uiMode, setUiMode] = useState<UiMode>('simple');
   const [scenario, setScenario] = useState<CrisisScenario>('normal');
   const [showAdvancedCrises, setShowAdvancedCrises] = useState(false);
+  const [showCustomBuilder, setShowCustomBuilder] = useState(false);
+  const [customHazards, setCustomHazards] = useState<CustomCrisisHazards>(
+    DEFAULT_CUSTOM_HAZARDS,
+  );
   const [patientSeverity, setPatientSeverity] = useState<PatientSeverity>('urgent');
   const [emergencyDistrict, setEmergencyDistrict] = useState<EmergencyDistrict>('central');
   const [teamwork, setTeamwork] = useState(true);
@@ -415,6 +460,7 @@ export function CrisisSimulatorView({
         coordinated: teamwork,
         emergency_location: emergencyDistrict,
         patient_severity: patientSeverity,
+        ...(scenario === 'custom' ? { custom_hazards: customHazards } : {}),
       });
       // Ignore stale response if Reset, profile switch, or a newer mission occurred
       if (mySeq !== requestSeqRef.current) return;
@@ -452,6 +498,8 @@ export function CrisisSimulatorView({
     setComparing(true);
     setCompareError(null);
     try {
+      const customPayload =
+        targetScenario === 'custom' ? { custom_hazards: customHazards } : {};
       const [independent, coord] = await Promise.all([
         agentApi.runSimulation({
           profile: targetProfile,
@@ -459,6 +507,7 @@ export function CrisisSimulatorView({
           coordinated: false,
           emergency_location: targetLocation,
           patient_severity: patientSeverity,
+          ...customPayload,
         }),
         agentApi.runSimulation({
           profile: targetProfile,
@@ -466,13 +515,17 @@ export function CrisisSimulatorView({
           coordinated: true,
           emergency_location: targetLocation,
           patient_severity: patientSeverity,
+          ...customPayload,
         }),
       ]);
       if (mySeq !== requestSeqRef.current) return;
       setComparison({
         profileLabel: getProfileShortLabel(targetProfile),
         scenario: targetScenario,
-        scenarioLabel: getScenarioLabel(targetScenario),
+        scenarioLabel:
+          targetScenario === 'custom' && coord.crisis_meta?.label
+            ? coord.crisis_meta.label
+            : getScenarioLabel(targetScenario, customHazards),
         emergencyLabel: getLocationLabel(targetLocation),
         independent,
         coordinated: coord,
@@ -500,6 +553,8 @@ export function CrisisSimulatorView({
   const handleReset = () => {
     requestSeqRef.current += 1;
     setScenario('normal');
+    setCustomHazards(DEFAULT_CUSTOM_HAZARDS);
+    setShowCustomBuilder(false);
     setEmergencyDistrict('central');
     setTeamwork(true);
     setResult(null);
@@ -852,6 +907,10 @@ export function CrisisSimulatorView({
             />
           )}
 
+          {result?.health_score && (
+            <CityHealthScoreCard health={result.health_score} />
+          )}
+
           {cityMap?.initial_hospitals && cityMap.initial_hospitals.length > 0 && (
             <HospitalResourcesPanel
               initialHospitals={cityMap.initial_hospitals}
@@ -1091,9 +1150,99 @@ export function CrisisSimulatorView({
                 </div>
               )}
 
+              {/* Compact Collapsible Custom Crisis Builder */}
+              {(() => {
+                const activeCount = CUSTOM_HAZARD_OPTIONS.filter(
+                  (o) => customHazards[o.key],
+                ).length;
+                return (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomBuilder((prev) => !prev)}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider transition',
+                        scenario === 'custom'
+                          ? 'bg-orange-500/15 text-orange-200 ring-1 ring-orange-400/45'
+                          : 'bg-slate-900/55 text-orange-300 hover:bg-slate-800/65',
+                      )}
+                    >
+                      <span className="truncate">
+                        Custom Crisis{activeCount > 0 ? ` (${activeCount} selected)` : ''}
+                      </span>
+                      {showCustomBuilder ? (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                    </button>
+
+                    {showCustomBuilder && (
+                      <div className="mt-1 space-y-1 rounded-xl border border-slate-800/80 bg-slate-950/60 p-2">
+                        {CUSTOM_HAZARD_OPTIONS.map((opt) => {
+                          const checked = customHazards[opt.key];
+                          return (
+                            <label
+                              key={opt.key}
+                              className={cn(
+                                'flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[11px] transition',
+                                checked
+                                  ? 'bg-orange-500/15 text-orange-100'
+                                  : 'text-slate-300 hover:bg-slate-800/60',
+                              )}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={busy}
+                                onChange={(e) => {
+                                  const next = {
+                                    ...customHazards,
+                                    [opt.key]: e.target.checked,
+                                  };
+                                  setCustomHazards(next);
+                                  setScenario('custom');
+                                  if (missionPhase !== 'idle' && missionPhase !== 'arrived') {
+                                    setMissionId(0);
+                                    setFirePhase('standby');
+                                    setResult(null);
+                                    setIsPlayingEvents(false);
+                                  }
+                                }}
+                                className="h-3.5 w-3.5 rounded border-slate-600 accent-orange-500"
+                              />
+                              <span className="truncate">{opt.label}</span>
+                            </label>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setScenario('custom');
+                            if (missionPhase !== 'idle' && missionPhase !== 'arrived') {
+                              setMissionId(0);
+                              setFirePhase('standby');
+                              setResult(null);
+                              setIsPlayingEvents(false);
+                            }
+                          }}
+                          className="mt-1 w-full rounded-md bg-orange-500/15 px-2 py-1 text-[10px] font-semibold text-orange-200 ring-1 ring-orange-500/30 transition hover:bg-orange-500/25 disabled:opacity-50"
+                        >
+                          Use Custom Crisis ({activeCount})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Compact Scenario Summary Panel */}
               {(() => {
-                const activeMeta = cityMap?.available_crises?.find((c) => c.id === scenario);
+                const activeMeta =
+                  scenario === 'custom' && result?.crisis === 'custom'
+                    ? result.crisis_meta
+                    : cityMap?.available_crises?.find((c) => c.id === scenario);
                 if (!activeMeta || activeMeta.id === 'normal') return null;
                 return (
                   <div className="mt-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-2.5 py-2 text-[10px] text-slate-300">
@@ -1721,6 +1870,7 @@ export function CrisisSimulatorView({
             </div>
           </section>
 
+          <AgentDecisionExplanations decisions={result?.snapshot?.decisions ?? []} />
           <SimpleTimeline events={parsedEvents} summary={result?.summary} />
           <RunHistoryTable entries={history} onClear={() => setHistory([])} />
         </div>

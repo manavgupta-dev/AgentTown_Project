@@ -810,5 +810,197 @@ class Phase19SpecializedAgentsTests(unittest.TestCase):
         self.assertEqual(norm["infrastructure_assessment"]["status"], "nominal")
 
 
+class Phase20FinalIntelligenceTests(unittest.TestCase):
+    def test_custom_crisis_validation_rejects_invalid_payloads(self):
+        from pydantic import ValidationError
+        from agents.contracts import ScenarioConfig
+
+        # custom requires custom_hazards
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(profile="expanded", crisis="custom")
+
+        # preset forbids custom_hazards
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(
+                profile="expanded",
+                crisis="normal",
+                custom_hazards={"building_fire": True},
+            )
+
+        # unknown hazard key rejected
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(
+                profile="expanded",
+                crisis="custom",
+                custom_hazards={"earthquake": True},
+            )
+
+        # direct simulation call validation
+        with self.assertRaises(ValueError):
+            run_agent_simulation("custom", True, "central", profile_id="expanded")
+        with self.assertRaises(ValueError):
+            run_agent_simulation(
+                "normal",
+                True,
+                "central",
+                profile_id="expanded",
+                custom_hazards={"blackout": True},
+            )
+
+    def test_combined_custom_hazards_and_duplicate_penalty_prevention(self):
+        from agents.crises import compose_custom_crisis
+        from agents.map_data import EXPANDED_PROFILE
+
+        # Both traffic_congestion and building_fire affect R30 (and building_fire closes R6, R7)
+        cdef = compose_custom_crisis(
+            EXPANDED_PROFILE,
+            {
+                "traffic_congestion": True,
+                "building_fire": True,
+                "urban_flooding": True,
+                "blackout": True,
+                "road_closure": True,
+                "hospital_overcapacity": True,
+                "waste_crisis": True,
+            },
+        )
+        # Closed roads must never also carry partial congestion or flood penalties
+        all_closed = cdef.all_closed_roads
+        self.assertFalse(all_closed.intersection(cdef.congestion_delays.keys()))
+        self.assertFalse(all_closed.intersection(cdef.flood_delays.keys()))
+        # R30 delay uses max(4, 3) = 4, NEVER sum 7
+        self.assertEqual(cdef.congestion_delays["R30"], 4)
+
+        res = run_agent_simulation(
+            "custom",
+            True,
+            "central",
+            profile_id="expanded",
+            custom_hazards={
+                "traffic_congestion": True,
+                "building_fire": True,
+                "urban_flooding": True,
+                "blackout": True,
+                "hospital_overcapacity": True,
+            },
+        )
+        self.assertEqual(res["crisis"], "custom")
+        self.assertTrue(res["fire_response"]["active"])
+        self.assertEqual(res["fire_response"]["status"], "contained")
+        self.assertTrue(res["weather_assessment"]["active"])
+        self.assertNotEqual(res["destination"]["junction"], "C4")
+        self.assertEqual(
+            res["arrival_minutes"],
+            res["response_minutes"] + res["pickup_minutes"] + res["transport_minutes"],
+        )
+
+    def test_custom_fire_unavailable_on_classic_and_hospital_exclusion(self):
+        res_classic = run_agent_simulation(
+            "custom",
+            True,
+            "central",
+            profile_id="classic",
+            custom_hazards={"building_fire": True, "hospital_overcapacity": True},
+        )
+        self.assertTrue(res_classic["fire_response"]["active"])
+        self.assertEqual(res_classic["fire_response"]["status"], "unavailable")
+        self.assertEqual(res_classic["destination"]["junction"], "C3")
+
+    def test_unreachable_mission_scores_zero_emergency_performance(self):
+        from agents.map_data import CLASSIC_PROFILE
+
+        isolated = frozenset(r["id"] for r in CLASSIC_PROFILE.roads if "B2" in (r["start"], r["end"]))
+        res = run_agent_simulation(
+            "custom",
+            True,
+            "central",
+            profile_id="classic",
+            custom_hazards={"road_closure": True},
+            _override_closed_roads=isolated,
+        )
+        self.assertEqual(res["mission_status"], "failed")
+        hs = res["health_score"]
+        self.assertTrue(0.0 <= hs["score"] <= 100.0)
+        mission_comp = next(c for c in hs["components"] if c["id"] == "emergency_performance")
+        self.assertEqual(mission_comp["score"], 0.0)
+
+    def test_health_score_bounds_determinism_and_fairness(self):
+        from agents.health import compute_city_health_score
+
+        r1 = run_agent_simulation("citywide_disaster", True, "east", profile_id="expanded")
+        r2 = run_agent_simulation("citywide_disaster", True, "east", profile_id="expanded")
+        self.assertEqual(r1["health_score"], r2["health_score"])
+        self.assertTrue(0.0 <= r1["health_score"]["score"] <= 100.0)
+        self.assertEqual(r1["snapshot"]["metrics"]["health_score"], r1["health_score"]["score"])
+
+        # Same inputs evaluated with identical scoring rules regardless of mode
+        s_on = compute_city_health_score(
+            total_roads=40,
+            closed_roads_count=3,
+            total_hospitals=3,
+            powered_hospitals_count=2,
+            blackout=True,
+            backup_target="traffic signals",
+            hospital_states_final=r1["hospital_states_final"],
+            required_resource="general",
+            mission_status="succeeded",
+            total_mission_minutes=20,
+            unresolved_hazards=[],
+            fire_status="contained",
+        )
+        s_off = compute_city_health_score(
+            total_roads=40,
+            closed_roads_count=3,
+            total_hospitals=3,
+            powered_hospitals_count=2,
+            blackout=True,
+            backup_target="traffic signals",
+            hospital_states_final=r1["hospital_states_final"],
+            required_resource="general",
+            mission_status="succeeded",
+            total_mission_minutes=20,
+            unresolved_hazards=[],
+            fire_status="contained",
+        )
+        self.assertEqual(s_on, s_off)
+
+        # Missing metrics explicitly reported and scored 0
+        missing = compute_city_health_score(
+            total_roads=0,
+            closed_roads_count=0,
+            total_hospitals=0,
+            powered_hospitals_count=0,
+            blackout=False,
+            backup_target="none",
+            hospital_states_final=None,
+            required_resource="general",
+            mission_status="succeeded",
+            total_mission_minutes=None,
+            unresolved_hazards=[],
+        )
+        self.assertEqual(missing["score"], 10.0)  # only hazard containment (0 hazards)
+        self.assertIn("total_roads", missing["missing_metrics"])
+        self.assertIn("total_hospitals", missing["missing_metrics"])
+        self.assertIn("hospital_states_final", missing["missing_metrics"])
+        self.assertIn("total_mission_minutes", missing["missing_metrics"])
+
+    def test_custom_and_preset_state_isolation(self):
+        c_res = run_agent_simulation(
+            "custom",
+            True,
+            "central",
+            profile_id="expanded",
+            custom_hazards={"building_fire": True, "blackout": True, "waste_crisis": True},
+        )
+        p_res = run_agent_simulation("normal", True, "central", profile_id="expanded")
+        self.assertTrue(c_res["fire_response"]["active"])
+        self.assertFalse(p_res["fire_response"]["active"])
+        self.assertGreater(p_res["health_score"]["score"], c_res["health_score"]["score"])
+        normal_hosp = next(
+            c for c in p_res["health_score"]["components"] if c["id"] == "hospital_readiness"
+        )
+        self.assertGreater(normal_hosp["score"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

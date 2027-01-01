@@ -27,7 +27,37 @@ export type CrisisScenario =
   | 'building_fire'
   | 'hospital_overcapacity'
   | 'waste_crisis'
-  | 'citywide_disaster';
+  | 'citywide_disaster'
+  | 'custom';
+
+export interface CustomCrisisHazards {
+  traffic_congestion: boolean;
+  road_closure: boolean;
+  blackout: boolean;
+  urban_flooding: boolean;
+  building_fire: boolean;
+  hospital_overcapacity: boolean;
+  waste_crisis: boolean;
+}
+
+export interface CityHealthScoreComponent {
+  id: string;
+  label: string;
+  weight: number;
+  score: number;
+  max_score: number;
+  detail: string;
+}
+
+export interface CityHealthScore {
+  score: number;
+  max_score: number;
+  grade: 'Healthy' | 'Strained' | 'Degraded' | 'Critical' | string;
+  label: string;
+  formula_version: string;
+  missing_metrics: string[];
+  components: CityHealthScoreComponent[];
+}
 
 export type HazardType =
   | 'road_closure'
@@ -342,6 +372,7 @@ export interface SimulationMetricsContract {
   transport_minutes: number | null;
   total_mission_minutes: number | null;
   mission_status?: 'succeeded' | 'failed';
+  health_score?: number | null;
 }
 
 export interface CitySnapshotContract {
@@ -388,6 +419,7 @@ export interface AgentRunRequest {
   coordinated: boolean;
   emergency_location?: EmergencyDistrict;
   patient_severity?: PatientSeverity;
+  custom_hazards?: CustomCrisisHazards;
 }
 
 /** Individual report in POST /agents/run -> agents[] */
@@ -413,6 +445,7 @@ export interface AgentRunResponse {
   crisis_meta?: CrisisDefinition;
   patient_severity?: PatientSeverity;
   required_resource?: RequiredBedPool;
+  health_score?: CityHealthScore;
   hospital_agent?: { id: string; status: string; message: string; proposal: string };
   hospital_states_initial?: HospitalResourceState[];
   hospital_states_final?: HospitalResourceState[];
