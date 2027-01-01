@@ -6,6 +6,7 @@ export interface RunHistoryEntry {
   id: string;
   profileLabel: string;
   scenarioLabel: string;
+  patientSeverity?: string;
   coordinated: boolean;
   missionStatus?: 'succeeded' | 'failed';
   arrivalMinutes: number | null;
@@ -61,6 +62,7 @@ export function RunHistoryTable({ entries, onClear }: RunHistoryTableProps) {
               <tr>
                 <th className="px-4 py-2.5">City</th>
                 <th className="px-4 py-2.5">Scenario</th>
+                <th className="px-4 py-2.5">Severity</th>
                 <th className="px-4 py-2.5">Mode</th>
                 <th className="px-4 py-2.5">Arrival Time</th>
                 <th className="px-4 py-2.5">Destination Hospital</th>
@@ -85,6 +87,9 @@ export function RunHistoryTable({ entries, onClear }: RunHistoryTableProps) {
                   </td>
                   <td className="px-4 py-2.5 font-medium text-slate-200">
                     {entry.scenarioLabel}
+                  </td>
+                  <td className="px-4 py-2.5 capitalize text-slate-300">
+                    {entry.patientSeverity ?? 'urgent'}
                   </td>
                   <td className="px-4 py-2.5">
                     <span

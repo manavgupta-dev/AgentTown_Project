@@ -66,9 +66,70 @@ export type EmergencyDistrict = 'north' | 'central' | 'south' | 'west' | 'east';
 
 export type AgentId = 'emergency' | 'electricity' | 'traffic' | 'waste';
 
+export type PatientSeverity = 'stable' | 'urgent' | 'critical';
+
+export type RequiredBedPool = 'general' | 'icu';
+
+export interface HospitalBedPoolState {
+  total: number;
+  occupied: number;
+  reserved: number;
+  available: number;
+  utilization_pct: number;
+}
+
+export interface HospitalResourceState {
+  id: string;
+  name: string;
+  junction: string;
+  district?: string | null;
+  powered: boolean;
+  backup_assigned: boolean;
+  backup_capable: boolean;
+  power_dependent: boolean;
+  admission_suspended: boolean;
+  status_badge: 'available' | 'limited' | 'full' | 'offline';
+  general: HospitalBedPoolState;
+  icu: HospitalBedPoolState;
+  total_available: number;
+  total_reserved: number;
+  active_reservations: string[];
+  completed_admissions: string[];
+}
+
+export interface HospitalEvaluation {
+  hospital_id: string;
+  hospital_name: string;
+  junction: string;
+  eligible: boolean;
+  selected: boolean;
+  reason_code: string | null;
+  reason_text: string | null;
+  travel_minutes: number | null;
+  required_pool: RequiredBedPool;
+  available_required_beds: number;
+  status_badge: 'available' | 'limited' | 'full' | 'offline';
+}
+
+export interface ReservationRecord {
+  mission_id: string;
+  hospital_id: string;
+  hospital_name: string;
+  hospital_junction: string;
+  required_resource: RequiredBedPool;
+  status: 'requested' | 'reserved' | 'admitted' | 'released' | 'rejected';
+  reason: string;
+}
+
 export type AgentStatus = 'READY' | 'DECIDING' | 'DONE' | 'ERROR';
 
-export type SimulationActorId = AgentId | 'coordinator';
+export type SimulationActorId =
+  | AgentId
+  | 'hospital'
+  | 'fire'
+  | 'weather'
+  | 'infrastructure'
+  | 'coordinator';
 
 export type SimulationSourceModel =
   | '9-junction-agent-simulator'
@@ -250,6 +311,12 @@ export interface AgentDecisionRecordContract {
     | 'congestion_mitigation'
     | 'flood_check'
     | 'fire_hazard_check'
+    | 'hospital_capacity_check'
+    | 'bed_reservation'
+    | 'patient_admission'
+    | 'fire_response'
+    | 'weather_assessment'
+    | 'infrastructure_assessment'
     | 'route_calculation'
     | 'hospital_selection'
     | 'waste_corridor'
@@ -311,6 +378,7 @@ export interface AgentMapResponse {
   waste_blocked_roads?: string[];
   pickup_minutes?: number;
   available_crises?: CrisisDefinition[];
+  initial_hospitals?: HospitalResourceState[];
 }
 
 /** Request body for POST /agents/run */
@@ -319,6 +387,7 @@ export interface AgentRunRequest {
   crisis: CrisisScenario;
   coordinated: boolean;
   emergency_location?: EmergencyDistrict;
+  patient_severity?: PatientSeverity;
 }
 
 /** Individual report in POST /agents/run -> agents[] */
@@ -342,6 +411,49 @@ export interface AgentRunResponse {
   source_model?: SimulationSourceModel;
   crisis: CrisisScenario;
   crisis_meta?: CrisisDefinition;
+  patient_severity?: PatientSeverity;
+  required_resource?: RequiredBedPool;
+  hospital_agent?: { id: string; status: string; message: string; proposal: string };
+  hospital_states_initial?: HospitalResourceState[];
+  hospital_states_final?: HospitalResourceState[];
+  hospital_evaluations?: HospitalEvaluation[];
+  reservation?: ReservationRecord;
+  fire_agent?: { id: string; status: string; message: string; proposal: string };
+  fire_response?: {
+    active: boolean;
+    status: 'standby' | 'dispatched' | 'responding' | 'on_scene' | 'contained' | 'failed' | 'unavailable';
+    incident_junction: string | null;
+    incident_label: string | null;
+    station_id: string | null;
+    station_name: string | null;
+    station_junction: string | null;
+    route_nodes: string[];
+    route_roads: string[];
+    response_minutes: number | null;
+    suppression_minutes: number;
+    total_minutes: number | null;
+    message: string;
+  };
+  weather_agent?: { id: string; status: string; message: string; proposal: string };
+  weather_assessment?: {
+    active: boolean;
+    severity: 'none' | 'moderate' | 'severe';
+    affected_districts: string[];
+    flood_closed_roads: string[];
+    partial_flood_roads: string[];
+    message: string;
+  };
+  infrastructure_agent?: { id: string; status: string; message: string; proposal: string };
+  infrastructure_assessment?: {
+    status: 'nominal' | 'stabilized' | 'degraded';
+    open_roads_count: number;
+    closed_roads_count: number;
+    closed_roads: string[];
+    affected_facilities: string[];
+    resolved_interventions: string[];
+    pending_recovery: string[];
+    message: string;
+  };
   mission_status?: 'succeeded' | 'failed';
   failure_reason?: string | null;
   coordinated: boolean;

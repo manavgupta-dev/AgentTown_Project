@@ -101,19 +101,28 @@ class EmergencyAgent(Agent):
         traffic: TrafficAgent | None = None,
     ) -> tuple[str, str, tuple[list[str], list[str], int]] | None:
         """
-        Evaluate reachable, powered, AND accepting hospitals from the patient's junction
+        Evaluate reachable, powered, accepting, AND bed-eligible hospitals
+        (checking independent general / ICU pools based on patient_severity)
         using real Stage 2 travel times.
 
-        Deterministic tie-breaker: preserves profile.hospitals list order.
+        Ranking order:
+          1. Lowest Stage 2 travel time (preserves legacy default selection).
+          2. Lower utilization ratio of the required bed pool (secondary tie-breaker).
+          3. Profile hospitals list order (deterministic tertiary tie-breaker).
         Returns None if no eligible hospital is reachable.
         """
+        from agents.hospital import HospitalAgent, resolve_required_pool
+
         router = traffic or TrafficAgent()
-        best: tuple[int, int, str, str, tuple[list[str], list[str], int]] | None = None
+        hosp_agent = HospitalAgent()
+        required_pool = resolve_required_pool(context.patient_severity)
+        states = hosp_agent.init_states(context, backup_target=backup_target)
+        best: tuple[int, float, int, str, str, tuple[list[str], list[str], int]] | None = None
 
         for order, hospital in enumerate(context.profile.hospitals):
-            if not self.is_hospital_powered(hospital, context, backup_target):
-                continue
-            if not self.is_hospital_accepting(hospital, context):
+            state = states[hospital["junction"]]
+            eligible, _, _ = hosp_agent.evaluate_eligibility(state, required_pool)
+            if not eligible:
                 continue
             route = router.find_route(
                 hospital["junction"],
@@ -123,11 +132,12 @@ class EmergencyAgent(Agent):
             )
             if route is None:
                 continue
-            candidate = (route[2], order, hospital["junction"], hospital["name"], route)
-            if best is None or candidate[:2] < best[:2]:
+            util = state.pool(required_pool).utilization_ratio
+            candidate = (route[2], util, order, hospital["junction"], hospital["name"], route)
+            if best is None or candidate[:3] < best[:3]:
                 best = candidate
 
         if best is None:
             return None
-        _, _, junction, name, route = best
+        _, _, _, junction, name, route = best
         return junction, name, route

@@ -15,6 +15,7 @@ import type { UseMissionPlaybackResult } from '../../hooks/useMissionPlayback';
 import { formatBackupTarget } from '../../utils/formatters';
 import { buildIsoLayout, samplePolyline, type Point2D } from './cityGeometry';
 import {
+  buildFireVisualPath,
   buildStage1VisualPath,
   buildStage2VisualPath,
   EXPANDED_FACILITY_ACCESS,
@@ -23,6 +24,7 @@ import {
 import {
   AmbulanceSprite,
   AmbulanceStation,
+  FireEngineSprite,
   FireStation,
   HospitalBuilding,
   IsoBuilding,
@@ -95,11 +97,9 @@ const EXPANDED_BLOCKS: BlockDef[] = [
 ];
 
 /** Dedicated visual grid slots for non-driveway Expanded City facilities
- *  (fire stations, substations, waste depots). Hospitals and EMS stations use
+ *  (substations and waste depots). Hospitals, EMS stations, and fire stations use
  *  EXPANDED_FACILITY_ACCESS so building centers and vehicle entrances stay separated. */
 export const EXPANDED_SECONDARY_SLOTS: Record<string, { col: number; row: number }> = {
-  'fire-b1': { col: -0.46, row: 1.05 },
-  'fire-d5': { col: 4.46, row: 2.95 },
   'substation-a4': { col: 3.0, row: -0.44 },
   'substation-d2': { col: 0.5, row: 3.5 },
   'waste-b2': { col: 1.5, row: 1.5 },
@@ -153,7 +153,7 @@ interface DepthItem {
 /**
  * Refined 8-layer 2.5D Isometric Digital Twin for the Expanded City profile
  * (25 junctions, 40 roads, 5 districts, 3 hospitals, 2 EMS stations,
- * 2 fire stations [future agent], 2 power substations, 2 waste facilities).
+ * 2 fire stations, 2 power substations, 2 waste facilities).
  *
  * Layers:
  *  1. City platform slab & ambient shadow
@@ -242,6 +242,61 @@ export function ExpandedCityMap({
         : null,
     [selectedHospitalVM, layout],
   );
+
+  // Active selected fire station & authoritative fire response polyline
+  const selectedFireStationVM =
+    vm.fireResponse.hasValidRoute && vm.fireResponse.stationId
+      ? vm.fireStations.find((fs) => fs.id === vm.fireResponse.stationId) ?? null
+      : null;
+
+  const activeFireStationAccess = useMemo(
+    () =>
+      selectedFireStationVM
+        ? resolveFacilityAccess(
+            selectedFireStationVM.id,
+            selectedFireStationVM.junction,
+            layout,
+          )
+        : null,
+    [selectedFireStationVM, layout],
+  );
+
+  const fireRoutePoints = useMemo<Point2D[]>(
+    () =>
+      vm.fireResponse.hasValidRoute
+        ? vm.fireResponse.routeNodes
+            .map((id) => layout.junctionPoints[id])
+            .filter((p): p is Point2D => Boolean(p))
+        : [],
+    [vm.fireResponse.hasValidRoute, vm.fireResponse.routeNodes, layout],
+  );
+
+  const fireVisualPoints = useMemo<Point2D[]>(
+    () =>
+      vm.fireResponse.hasValidRoute
+        ? buildFireVisualPath(activeFireStationAccess?.entrancePt ?? null, fireRoutePoints, 14)
+        : [],
+    [vm.fireResponse.hasValidRoute, activeFireStationAccess, fireRoutePoints],
+  );
+
+  const firePathD = useMemo(
+    () =>
+      fireVisualPoints
+        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+        .join(' '),
+    [fireVisualPoints],
+  );
+
+  const fireEnginePose = useMemo(() => {
+    if (!vm.fireResponse.hasValidRoute || playback.fireSegment === 'none') return null;
+    if (fireVisualPoints.length < 2) return null;
+    return samplePolyline(fireVisualPoints, playback.fireSegmentProgress);
+  }, [
+    vm.fireResponse.hasValidRoute,
+    playback.fireSegment,
+    playback.fireSegmentProgress,
+    fireVisualPoints,
+  ]);
 
   const stage1Points = useMemo<Point2D[]>(
     () =>
@@ -593,9 +648,11 @@ export function ExpandedCityMap({
       });
     }
 
-    // 5. 2 Fire Stations (prepared infrastructure only)
+    // 5. 2 Fire Stations (connected via authoritative Fire & Rescue Agent)
     for (const fs of vm.fireStations) {
       const p = facilityPos(fs.id, fs.junction);
+      const isDispatched =
+        vm.fireResponse.hasValidRoute && vm.fireResponse.stationId === fs.id;
       items.push({
         key: fs.id,
         sortY: p.y,
@@ -605,12 +662,31 @@ export function ExpandedCityMap({
             cy={p.y}
             tooltip={{
               title: fs.name,
-              badge: 'FUTURE AGENT',
-              badgeTone: 'rose',
+              badge: isDispatched
+                ? playback.firePhase === 'contained'
+                  ? 'CONTAINED'
+                  : playback.firePhase === 'suppression'
+                    ? 'SUPPRESSING'
+                    : playback.firePhase === 'on_scene'
+                      ? 'ON SCENE'
+                      : 'DISPATCHED'
+                : 'STANDBY',
+              badgeTone: isDispatched
+                ? playback.firePhase === 'contained'
+                  ? 'emerald'
+                  : 'amber'
+                : 'slate',
               lines: [
                 `Junction: ${fs.junction}`,
-                'Prepared for future Fire & Rescue Agent',
-                'Fire dispatch is not yet implemented',
+                ...(isDispatched && vm.fireResponse.responseMinutes !== null
+                  ? [
+                      `Status: ${playback.firePhaseLabel}`,
+                      `Response: ${vm.fireResponse.responseMinutes} min · Suppression: ${vm.fireResponse.suppressionMinutes} min`,
+                      ...(vm.fireResponse.routeRoads.length > 0
+                        ? [`Route: ${vm.fireResponse.routeRoads.join(' → ')}`]
+                        : []),
+                    ]
+                  : ['Ready for fire & rescue dispatch']),
               ],
             }}
             onHover={handleHover}
@@ -747,6 +823,13 @@ export function ExpandedCityMap({
     vm.substations,
     vm.wasteFacilities,
     vm.fireStations,
+    vm.fireResponse.hasValidRoute,
+    vm.fireResponse.stationId,
+    vm.fireResponse.responseMinutes,
+    vm.fireResponse.suppressionMinutes,
+    vm.fireResponse.routeRoads,
+    playback.firePhase,
+    playback.firePhaseLabel,
     vm.ambulanceStations,
     vm.hospitals,
     vm.roads,
@@ -771,14 +854,16 @@ export function ExpandedCityMap({
           ? ' · Offline'
           : h.hasBackupPower
             ? ' · Backup ⚡'
-            : '';
+            : h.statusBadge === 'limited'
+              ? ' · Limited'
+              : '';
       const text = `${h.name}${status}`;
       const w = Math.max(104, text.length * 5.6 + 16);
       const stroke = h.isUnavailable
         ? '#e879f9'
         : h.isOutage
           ? '#fb7185'
-          : h.hasBackupPower
+          : h.hasBackupPower || h.statusBadge === 'limited'
             ? '#fbbf24'
             : h.isDestination
               ? '#34d399'
@@ -962,6 +1047,19 @@ export function ExpandedCityMap({
               Crisis Preview
             </span>
           )}
+          {vm.crisis.fireIncident && playback.firePhase !== 'standby' && (
+            <span
+              className={`rounded-full border px-2.5 py-1 text-[10.5px] font-semibold backdrop-blur ${
+                playback.firePhase === 'contained'
+                  ? 'border-emerald-400/50 bg-emerald-950/92 text-emerald-200'
+                  : playback.firePhase === 'failed' || playback.firePhase === 'unavailable'
+                    ? 'border-rose-400/45 bg-rose-950/92 text-rose-200'
+                    : 'border-orange-400/50 bg-orange-950/92 text-orange-200'
+              }`}
+            >
+              Fire: {playback.firePhaseLabel}
+            </span>
+          )}
           {isBlackout && (
             <span className="rounded-full border border-rose-500/35 bg-rose-950/88 px-2.5 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur">
               {vm.crisis.northHospitalBackedUp
@@ -1020,9 +1118,9 @@ export function ExpandedCityMap({
           </button>
           <button
             type="button"
-            disabled={!vm.mission.hasResult}
+            disabled={!vm.mission.hasResult && !vm.fireResponse.hasValidRoute}
             onClick={onReplayMission}
-            title="Replay completed ambulance mission (no backend request)"
+            title="Replay completed simulation animation (no backend request)"
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-[10px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <RotateCw className="h-3 w-3" />
@@ -1174,11 +1272,17 @@ export function ExpandedCityMap({
               SOUTH DISTRICT
             </text>
 
-            {/* Visual Facility Driveways (non-navigable access aprons for 3 Hospitals & 2 EMS Stations) */}
+            {/* Visual Facility Driveways (non-navigable access aprons for 3 Hospitals, 2 EMS Stations & 2 Fire Stations) */}
             <g pointerEvents="none">
               {[
                 ...vm.ambulanceStations.map((s) => ({ id: s.id, j: s.junction, color: '#38bdf8', active: vm.mission.hasResult && s.isSelectedDispatch })),
                 ...vm.hospitals.map((h) => ({ id: h.id, j: h.junction, color: '#34d399', active: h.isDestination })),
+                ...vm.fireStations.map((f) => ({
+                  id: f.id,
+                  j: f.junction,
+                  color: '#fb923c',
+                  active: vm.fireResponse.hasValidRoute && vm.fireResponse.stationId === f.id,
+                })),
               ].map((fac) => {
                 const acc = resolveFacilityAccess(fac.id, fac.j, layout);
                 return (
@@ -1231,7 +1335,6 @@ export function ExpandedCityMap({
               })}
               {/* Subtle dashed connectors for secondary non-dispatched facilities */}
               {[
-                ...vm.fireStations.map((f) => ({ id: f.id, j: f.junction, color: '#fb7185' })),
                 ...vm.substations.map((s) => ({ id: s.id, j: s.junction, color: '#fbbf24' })),
                 ...vm.wasteFacilities.map((w) => ({ id: w.id, j: w.junction, color: '#10b981' })),
               ].map((link) => {
@@ -1505,6 +1608,33 @@ export function ExpandedCityMap({
                 />
               )}
 
+              {/* Authoritative Fire Response Route (orange/amber dashed, hidden when unavailable/failed) */}
+              {firePathD && (
+                <g pointerEvents="none">
+                  <path
+                    d={firePathD}
+                    fill="none"
+                    stroke="#7c2d12"
+                    strokeWidth={5.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={0.5}
+                  />
+                  <path
+                    d={firePathD}
+                    fill="none"
+                    stroke={playback.firePhase === 'contained' ? '#34d399' : '#fb923c'}
+                    strokeWidth={2.6}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="6 6"
+                    className={playback.firePhase === 'contained' ? undefined : 'anim-route-dash'}
+                    opacity={playback.firePhase === 'contained' ? 0.55 : 0.96}
+                    filter="url(#expNeon)"
+                  />
+                </g>
+              )}
+
               {/* High-contrast closure badges above barricades so tall buildings never hide closures */}
               {vm.roads
                 .filter((r) => r.isClosed)
@@ -1607,10 +1737,41 @@ export function ExpandedCityMap({
                   );
                 })}
 
-              {/* Building Fire hazard marker (distinct from Patient marker; no suppression claimed) */}
+              {/* Building Fire incident marker synchronized with shared Fire & Rescue playback */}
               {vm.crisis.fireIncident && (() => {
                 const fpt = layout.junctionPoints[vm.crisis.fireIncident.junction];
                 if (!fpt) return null;
+                const fPhase = playback.firePhase;
+                const isContained = fPhase === 'contained';
+                const isSuppressing = fPhase === 'suppression' || fPhase === 'on_scene';
+                const isFailed = fPhase === 'failed' || fPhase === 'unavailable';
+                const ringColor = isContained
+                  ? '#34d399'
+                  : isSuppressing
+                    ? '#fbbf24'
+                    : isFailed
+                      ? '#fb7185'
+                      : '#fb923c';
+                const ringFill = isContained
+                  ? 'rgba(16,185,129,0.2)'
+                  : isSuppressing
+                    ? 'rgba(251,191,36,0.22)'
+                    : 'rgba(249,115,22,0.24)';
+                const pillText = isContained
+                  ? 'CONTAINED'
+                  : isSuppressing
+                    ? 'SUPPRESSING'
+                    : isFailed
+                      ? fPhase === 'unavailable'
+                        ? 'UNAVAILABLE'
+                        : 'UNREACHABLE'
+                      : 'ACTIVE FIRE';
+                const badgeTone = isContained
+                  ? 'emerald'
+                  : isFailed
+                    ? 'rose'
+                    : 'amber';
+
                 return (
                   <g
                     transform={`translate(${fpt.x + 22}, ${fpt.y - 12})`}
@@ -1619,12 +1780,22 @@ export function ExpandedCityMap({
                       handleHover(
                         {
                           title: vm.crisis.fireIncident!.label,
-                          badge: 'FIRE HAZARD',
-                          badgeTone: 'amber',
+                          badge: pillText,
+                          badgeTone,
                           lines: [
                             `Junction: ${vm.crisis.fireIncident!.junction}`,
-                            'Safety restrictions active near incident',
-                            'Fire suppression agent not yet implemented',
+                            `Fire status: ${playback.firePhaseLabel}`,
+                            ...(vm.fireResponse.stationName
+                              ? [`Dispatched: ${vm.fireResponse.stationName}`]
+                              : []),
+                            ...(vm.fireResponse.responseMinutes !== null
+                              ? [
+                                  `Response: ${vm.fireResponse.responseMinutes}m · Suppression: ${vm.fireResponse.suppressionMinutes}m`,
+                                ]
+                              : []),
+                            ...(vm.fireResponse.routeRoads.length > 0
+                              ? [`Route: ${vm.fireResponse.routeRoads.join(' → ')}`]
+                              : []),
                           ],
                         },
                         e,
@@ -1632,9 +1803,71 @@ export function ExpandedCityMap({
                     }
                     onMouseLeave={handleLeave}
                   >
-                    <ellipse cx={0} cy={12} rx={22} ry={11} fill="rgba(249,115,22,0.22)" stroke="#fb923c" strokeWidth={1.3} strokeDasharray="3 3" />
-                    <path d="M 0,-12 C 6,-5 9,1 7,7 C 5,11 -5,11 -7,7 C -9,1 -6,-5 0,-12 Z" fill="#f97316" stroke="#fed7aa" strokeWidth={1} />
-                    <path d="M 0,-5 C 3,0 4,3 3,6 C 2,8 -2,8 -3,6 C -4,3 -3,0 0,-5 Z" fill="#fde047" />
+                    <ellipse
+                      cx={0}
+                      cy={12}
+                      rx={22}
+                      ry={11}
+                      fill={ringFill}
+                      stroke={ringColor}
+                      strokeWidth={1.5}
+                      strokeDasharray={isContained ? undefined : '3 3'}
+                      className={!isContained && !isFailed ? 'anim-beacon-pulse' : undefined}
+                    />
+                    {isContained ? (
+                      <g>
+                        <circle cx={0} cy={-1} r={9.5} fill="rgba(6,78,59,0.94)" stroke="#34d399" strokeWidth={1.5} />
+                        <path
+                          d="M -4,-1 L -1,2 L 4.5,-4"
+                          fill="none"
+                          stroke="#a7f3d0"
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </g>
+                    ) : (
+                      <g>
+                        <path
+                          d="M 0,-12 C 6,-5 9,1 7,7 C 5,11 -5,11 -7,7 C -9,1 -6,-5 0,-12 Z"
+                          fill={isSuppressing ? '#ea580c' : '#f97316'}
+                          stroke="#fed7aa"
+                          strokeWidth={1}
+                        />
+                        <path
+                          d="M 0,-5 C 3,0 4,3 3,6 C 2,8 -2,8 -3,6 C -4,3 -3,0 0,-5 Z"
+                          fill="#fde047"
+                        />
+                        {isSuppressing && (
+                          <g stroke="#38bdf8" strokeWidth={1.6} strokeLinecap="round" opacity={0.9}>
+                            <path d="M -14,2 Q -8,-6 -2,-2" fill="none" />
+                            <path d="M -15,7 Q -9,0 -3,3" fill="none" />
+                          </g>
+                        )}
+                      </g>
+                    )}
+                    <g transform="translate(0, -23)">
+                      <rect
+                        x={-33}
+                        y={-7}
+                        width={66}
+                        height={13}
+                        rx={6.5}
+                        fill="rgba(7,11,18,0.92)"
+                        stroke={ringColor}
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        y={2}
+                        textAnchor="middle"
+                        fill={isContained ? '#a7f3d0' : isFailed ? '#fecdd3' : '#fed7aa'}
+                        fontSize="6.6"
+                        fontWeight="800"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {pillText}
+                      </text>
+                    </g>
                   </g>
                 );
               })()}
@@ -1682,6 +1915,21 @@ export function ExpandedCityMap({
               {ambulancePose && (
                 <g transform={`translate(${ambulancePose.x}, ${ambulancePose.y}) scale(0.92)`}>
                   <AmbulanceSprite x={0} y={0} angleDeg={ambulancePose.angleDeg} />
+                </g>
+              )}
+
+              {/* Simulated fire engine synchronized on the same shared clock */}
+              {fireEnginePose && (
+                <g transform={`translate(${fireEnginePose.x}, ${fireEnginePose.y}) scale(0.86)`}>
+                  <FireEngineSprite
+                    x={0}
+                    y={0}
+                    angleDeg={fireEnginePose.angleDeg}
+                    suppressing={
+                      playback.firePhase === 'suppression' ||
+                      playback.firePhase === 'on_scene'
+                    }
+                  />
                 </g>
               )}
             </g>
@@ -1769,8 +2017,14 @@ export function ExpandedCityMap({
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-1 ring-rose-300" />
-            Patient / Fire <em className="text-slate-500">(future)</em>
+            Patient
           </span>
+          {(vm.fireResponse.active || vm.crisis.fireIncident) && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-3.5 rounded-sm border border-dashed border-orange-300 bg-orange-500/70" />
+              Fire response
+            </span>
+          )}
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-3.5 rounded-sm border border-rose-300 bg-rose-900" />
             Blocked road

@@ -596,5 +596,219 @@ class Phase17CrisisEngineTests(unittest.TestCase):
         self.assertEqual(count, 160)
 
 
+class Phase18HospitalAgentTests(unittest.TestCase):
+    def test_hospital_resource_initialization_and_independent_pools(self):
+        from agents.hospital import HospitalAgent
+
+        cmap = server.get_agent_map(profile="expanded")
+        self.assertEqual(len(cmap["initial_hospitals"]), 3)
+        for h in cmap["initial_hospitals"]:
+            g, icu = h["general"], h["icu"]
+            self.assertEqual(g["available"], g["total"] - g["occupied"] - g["reserved"])
+            self.assertEqual(icu["available"], icu["total"] - icu["occupied"] - icu["reserved"])
+            self.assertGreaterEqual(g["available"], 0)
+            self.assertGreaterEqual(icu["available"], 0)
+            # Independent pools: total_available equals sum of distinct pools
+            self.assertEqual(h["total_available"], g["available"] + icu["available"])
+        self.assertEqual(HospitalAgent().id, "hospital")
+
+    def test_patient_severity_validation_and_critical_icu_tiebreak(self):
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(patient_severity="unknown")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            run_agent_simulation("normal", True, "central", patient_severity="unknown")
+
+        # Classic central tie (7m each): urgent -> A3 (60% gen < 66.7%), critical -> C3 (50% ICU < 83.3%)
+        urg = run_agent_simulation("normal", True, "central", profile_id="classic", patient_severity="urgent")
+        crit = run_agent_simulation("normal", True, "central", profile_id="classic", patient_severity="critical")
+        self.assertEqual(urg["required_resource"], "general")
+        self.assertEqual(urg["destination"]["junction"], "A3")
+        self.assertEqual(crit["required_resource"], "icu")
+        self.assertEqual(crit["destination"]["junction"], "C3")
+
+    def test_icu_exhaustion_redirects_critical_and_fails_when_all_icu_full(self):
+        # Expanded central with C4 ICU exhausted -> critical patient redirected to A5 or E2
+        res = run_agent_simulation(
+            "normal",
+            True,
+            "central",
+            profile_id="expanded",
+            patient_severity="critical",
+            _override_exhausted_icu=frozenset({"C4"}),
+        )
+        self.assertEqual(res["mission_status"], "succeeded")
+        self.assertNotEqual(res["destination"]["junction"], "C4")
+        c4_eval = next(e for e in res["hospital_evaluations"] if e["junction"] == "C4")
+        self.assertFalse(c4_eval["eligible"])
+        self.assertEqual(c4_eval["reason_code"], "no_icu_beds")
+
+        # All ICU exhausted -> honest failed mission, zero fake destination
+        fail = run_agent_simulation(
+            "normal",
+            True,
+            "central",
+            profile_id="expanded",
+            patient_severity="critical",
+            _override_exhausted_icu=frozenset({"A5", "C4", "E2"}),
+        )
+        self.assertEqual(fail["mission_status"], "failed")
+        self.assertIsNone(fail["destination"])
+        self.assertEqual(fail["reservation"]["status"], "rejected")
+        self.assertIn("ICU", fail["failure_reason"])
+
+    def test_reservation_lifecycle_duplicate_overflow_idempotency_and_release(self):
+        from agents.hospital import BedPoolState, HospitalAgent, HospitalResourceState
+
+        agent = HospitalAgent()
+        st = HospitalResourceState(
+            id="hospital-test",
+            name="Test Hospital",
+            junction="T1",
+            district="test",
+            general=BedPoolState(total=2, occupied=1),
+            icu=BedPoolState(total=1, occupied=1),
+        )
+        reservations: dict = {}
+
+        # ICU exhausted -> rejected
+        rej = agent.reserve(st, "m-icu", "icu", reservations)
+        self.assertEqual(rej.status, "rejected")
+        self.assertEqual(st.icu.reserved, 0)
+
+        # General reserve succeeds
+        r1 = agent.reserve(st, "m-1", "general", reservations)
+        self.assertEqual(r1.status, "reserved")
+        self.assertEqual(st.general.available, 0)
+
+        # Duplicate reserve for same mission returns existing reservation (no double decrement)
+        r1_dup = agent.reserve(st, "m-1", "general", reservations)
+        self.assertIs(r1_dup, r1)
+        self.assertEqual(st.general.reserved, 1)
+
+        # Overflow prevented for second mission
+        r2 = agent.reserve(st, "m-2", "general", reservations)
+        self.assertEqual(r2.status, "rejected")
+        self.assertEqual(st.general.reserved, 1)
+
+        # Release returns bed to available
+        agent.release(st, r1)
+        self.assertEqual(r1.status, "released")
+        self.assertEqual(st.general.available, 1)
+
+        # Reserve again + idempotent admit
+        r3 = agent.reserve(st, "m-3", "general", reservations)
+        agent.admit(st, r3)
+        agent.admit(st, r3)  # second call must NOT consume another bed
+        self.assertEqual(r3.status, "admitted")
+        self.assertEqual(st.general.occupied, 2)
+        self.assertEqual(st.general.reserved, 0)
+        self.assertEqual(st.general.available, 0)
+
+    def test_state_isolation_across_runs_and_hospital_decisions_recorded(self):
+        r1 = run_agent_simulation("hospital_overcapacity", True, "central", profile_id="expanded")
+        r2 = run_agent_simulation("normal", True, "central", profile_id="expanded")
+        # Overcapacity must NOT leak into subsequent normal run
+        c4_after = next(h for h in r2["hospital_states_initial"] if h["junction"] == "C4")
+        self.assertFalse(c4_after["admission_suspended"])
+        self.assertGreater(c4_after["general"]["available"], 0)
+        # Normal run does not leak occupied increment across independent runs
+        r3 = run_agent_simulation("normal", True, "central", profile_id="expanded")
+        self.assertEqual(r2["hospital_states_initial"], r3["hospital_states_initial"])
+        self.assertEqual(r2["hospital_states_final"], r3["hospital_states_final"])
+
+        # Hospital Agent decision records exist and reference real facility ID
+        snap = CitySnapshot.model_validate(r1["snapshot"])
+        hosp_decs = [d for d in snap.decisions if d.source_agent == "hospital"]
+        self.assertGreaterEqual(len(hosp_decs), 2)
+        self.assertEqual(
+            {d.decision_type for d in hosp_decs},
+            {"bed_reservation", "patient_admission"},
+        )
+
+        # Power rejection recorded properly during blackout
+        blk = run_agent_simulation("blackout", False, "north", profile_id="classic")
+        a3_eval = next(e for e in blk["hospital_evaluations"] if e["junction"] == "A3")
+        self.assertFalse(a3_eval["eligible"])
+        self.assertEqual(a3_eval["reason_code"], "insufficient_power")
+
+
+class Phase19SpecializedAgentsTests(unittest.TestCase):
+    def test_fire_rescue_response_routing_and_containment_on_expanded(self):
+        res = run_agent_simulation("building_fire", True, "central", profile_id="expanded")
+        fr = res["fire_response"]
+        self.assertTrue(fr["active"])
+        self.assertEqual(fr["status"], "contained")
+        self.assertIn(fr["station_junction"], {"B1", "D5"})
+        self.assertEqual(fr["incident_junction"], "B3")
+        self.assertEqual(fr["route_nodes"][0], fr["station_junction"])
+        self.assertEqual(fr["route_nodes"][-1], "B3")
+        self.assertEqual(fr["total_minutes"], fr["response_minutes"] + fr["suppression_minutes"])
+        for closed in res["closed_roads"]:
+            self.assertNotIn(closed, fr["route_roads"])
+        CitySnapshot.model_validate(res["snapshot"])
+
+    def test_fire_rescue_honestly_unavailable_on_classic_and_failed_when_unreachable(self):
+        classic_fire = run_agent_simulation("building_fire", True, "central", profile_id="classic")
+        self.assertEqual(classic_fire["fire_response"]["status"], "unavailable")
+        self.assertEqual(classic_fire["fire_response"]["route_roads"], [])
+
+        # Isolate B3 in Expanded City so neither B1 nor D5 can reach it
+        from agents.base import CityContext
+        from agents.fire import FireRescueAgent
+        from agents.map_data import EXPANDED_PROFILE
+
+        isolated = frozenset(
+            r["id"]
+            for r in EXPANDED_PROFILE.roads
+            if r["start"] == "B3" or r["end"] == "B3"
+        )
+        ctx = CityContext(
+            crisis_name="building_fire",
+            blackout=False,
+            closed_roads=isolated,
+            emergency_junction="C3",
+            profile=EXPANDED_PROFILE,
+            fire_junction="B3",
+        )
+        fail_fr = FireRescueAgent().respond(ctx, "none")
+        self.assertEqual(fail_fr["status"], "failed")
+        self.assertIsNone(fail_fr["response_minutes"])
+
+    def test_weather_agent_classification_and_zero_duplicated_penalties(self):
+        flood = run_agent_simulation("urban_flooding", True, "south", profile_id="expanded")
+        wa = flood["weather_assessment"]
+        self.assertTrue(wa["active"])
+        self.assertEqual(wa["severity"], "severe")
+        self.assertEqual(set(wa["flood_closed_roads"]), {"R13", "R14", "R28"})
+        self.assertIn("south", wa["affected_districts"])
+        # Confirm no duplicate flood penalty added to road weights
+        self.assertEqual(
+            flood["arrival_minutes"],
+            flood["response_minutes"] + flood["pickup_minutes"] + flood["transport_minutes"],
+        )
+
+        clear = run_agent_simulation("normal", True, "central", profile_id="expanded")
+        self.assertFalse(clear["weather_assessment"]["active"])
+        self.assertEqual(clear["weather_assessment"]["severity"], "none")
+
+    def test_infrastructure_agent_accessibility_and_recovery_eligibility(self):
+        dis = run_agent_simulation("citywide_disaster", True, "east", profile_id="expanded")
+        ia = dis["infrastructure_assessment"]
+        self.assertEqual(ia["status"], "degraded")
+        self.assertEqual(ia["open_roads_count"] + ia["closed_roads_count"], 40)
+        self.assertIn("signal_timing_mitigation", ia["resolved_interventions"])
+        self.assertTrue(any(p.startswith("road_reopening_pending") for p in ia["pending_recovery"]))
+        self.assertEqual(dis["fire_response"]["status"], "contained")
+        self.assertIn("fire_contained:B3", ia["resolved_interventions"])
+
+    def test_state_isolation_across_new_agents(self):
+        dis = run_agent_simulation("citywide_disaster", True, "east", profile_id="expanded")
+        norm = run_agent_simulation("normal", True, "central", profile_id="expanded")
+        self.assertTrue(dis["fire_response"]["active"])
+        self.assertFalse(norm["fire_response"]["active"])
+        self.assertFalse(norm["weather_assessment"]["active"])
+        self.assertEqual(norm["infrastructure_assessment"]["status"], "nominal")
+
+
 if __name__ == "__main__":
     unittest.main()

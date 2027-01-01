@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  CloudRain,
   Droplets,
   Flame,
   Hospital,
@@ -21,6 +22,7 @@ import {
   Scale,
   Sparkles,
   TrafficCone,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { agentApi, ApiError } from '../api/client';
@@ -36,7 +38,12 @@ import {
   type RunHistoryEntry,
 } from '../components/crisis/RunHistoryTable';
 import { CityViewport } from '../components/crisis/CityViewport';
-import type { MissionPhase } from '../hooks/useMissionPlayback';
+import { HospitalResourcesPanel } from '../components/crisis/HospitalResourcesPanel';
+import {
+  FIRE_PHASE_LABEL,
+  type FirePlaybackPhase,
+  type MissionPhase,
+} from '../hooks/useMissionPlayback';
 import { SimpleTimeline } from '../components/crisis/SimpleTimeline';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { LoadingState } from '../components/ui/LoadingState';
@@ -55,6 +62,7 @@ import type {
   ConnectionState,
   CrisisScenario,
   EmergencyDistrict,
+  PatientSeverity,
 } from '../types/city';
 
 interface CrisisSimulatorViewProps {
@@ -221,6 +229,16 @@ const SIMPLE_AGENT_INFO: Record<
   },
 };
 
+const SEVERITY_OPTIONS: Array<{
+  value: PatientSeverity;
+  label: string;
+  hint: string;
+}> = [
+  { value: 'stable', label: 'Stable', hint: 'General bed' },
+  { value: 'urgent', label: 'Urgent', hint: 'General bed' },
+  { value: 'critical', label: 'Critical', hint: 'ICU bed' },
+];
+
 const AGENT_ORDER: AgentId[] = ['emergency', 'traffic', 'electricity', 'waste'];
 const REPLAY_INTERVAL_MS = 1100;
 const MAX_HISTORY_ITEMS = 40;
@@ -247,6 +265,7 @@ function makeHistoryEntry(
     id: `${Date.now()}-${idSuffix}-${Math.random().toString(36).slice(2, 6)}`,
     profileLabel: getProfileShortLabel(response.profile ?? fallbackProfile),
     scenarioLabel: `${getScenarioLabel(response.crisis)}${loc}`,
+    patientSeverity: response.patient_severity ?? 'urgent',
     coordinated: response.coordinated,
     missionStatus: response.mission_status ?? 'succeeded',
     arrivalMinutes: response.arrival_minutes,
@@ -268,7 +287,8 @@ export function CrisisSimulatorView({
 
   const [uiMode, setUiMode] = useState<UiMode>('simple');
   const [scenario, setScenario] = useState<CrisisScenario>('normal');
-  const [showAdvancedCrises, setShowAdvancedCrises] = useState(true);
+  const [showAdvancedCrises, setShowAdvancedCrises] = useState(false);
+  const [patientSeverity, setPatientSeverity] = useState<PatientSeverity>('urgent');
   const [emergencyDistrict, setEmergencyDistrict] = useState<EmergencyDistrict>('central');
   const [teamwork, setTeamwork] = useState(true);
 
@@ -279,6 +299,7 @@ export function CrisisSimulatorView({
   // SINGLE ambulance mission ID: incremented ONLY on Start Simulation or explicit Replay
   const [missionId, setMissionId] = useState(0);
   const [missionPhase, setMissionPhase] = useState<MissionPhase>('idle');
+  const [firePhase, setFirePhase] = useState<FirePlaybackPhase>('standby');
   const requestSeqRef = useRef(0);
   const mapReqSeqRef = useRef(0);
 
@@ -373,6 +394,7 @@ export function CrisisSimulatorView({
     setCompareError(null);
     setMissionId(0);
     setMissionPhase('idle');
+    setFirePhase('standby');
     setActiveStepIndex(0);
     setIsPlayingEvents(false);
     setSelectedActor('all');
@@ -392,6 +414,7 @@ export function CrisisSimulatorView({
         crisis: scenario,
         coordinated: teamwork,
         emergency_location: emergencyDistrict,
+        patient_severity: patientSeverity,
       });
       // Ignore stale response if Reset, profile switch, or a newer mission occurred
       if (mySeq !== requestSeqRef.current) return;
@@ -435,12 +458,14 @@ export function CrisisSimulatorView({
           crisis: targetScenario,
           coordinated: false,
           emergency_location: targetLocation,
+          patient_severity: patientSeverity,
         }),
         agentApi.runSimulation({
           profile: targetProfile,
           crisis: targetScenario,
           coordinated: true,
           emergency_location: targetLocation,
+          patient_severity: patientSeverity,
         }),
       ]);
       if (mySeq !== requestSeqRef.current) return;
@@ -484,6 +509,7 @@ export function CrisisSimulatorView({
     setRunning(false);
     setMissionId(0);
     setMissionPhase('idle');
+    setFirePhase('standby');
     setActiveStepIndex(0);
     setIsPlayingEvents(false);
     setSelectedActor('all');
@@ -491,7 +517,7 @@ export function CrisisSimulatorView({
 
   // Explicit replay: restarts animation & event feed without making any backend request
   const handleReplay = () => {
-    if (!result || !result.mission) return;
+    if (!result || (!result.mission && !result.fire_response?.active)) return;
     setActiveStepIndex(0);
     setIsPlayingEvents(parsedEvents.length > 1);
     setMissionId((n) => n + 1);
@@ -517,6 +543,7 @@ export function CrisisSimulatorView({
     setScenario(next);
     if (missionPhase !== 'idle' && missionPhase !== 'arrived') {
       setMissionId(0);
+      setFirePhase('standby');
       setResult(null);
       setIsPlayingEvents(false);
     }
@@ -526,6 +553,7 @@ export function CrisisSimulatorView({
     setEmergencyDistrict(next);
     if (result && result.emergency?.district !== next) {
       setMissionId(0);
+      setFirePhase('standby');
       setResult(null);
       setIsPlayingEvents(false);
     }
@@ -787,36 +815,55 @@ export function CrisisSimulatorView({
         </div>
       </section>
 
-      {/* HERO ROW: Central 2.5D Miniature City + Right-Side Crisis Control Panel */}
-      <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
-        {/* Central Miniature City */}
-        <div className="glass-panel rounded-2xl p-3 xl:col-span-9">
-          {mapLoading && !cityMap ? (
-            <LoadingState
-              label="Loading smart city…"
-              sublabel="Preparing roads, hospitals, and buildings"
+      {/* HERO ROW: Independent Left Column (Map + Hospital Panel) & Right Sidebar */}
+      <section className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-12">
+        {/* Left Column — Map wraps tightly to content; HospitalResourcesPanel sits directly beneath */}
+        <div className="flex min-w-0 flex-col gap-3.5 xl:col-span-9">
+          <div className="glass-panel rounded-2xl p-3">
+            {mapLoading && !cityMap ? (
+              <LoadingState
+                label="Loading smart city…"
+                sublabel="Preparing roads, hospitals, and buildings"
+              />
+            ) : cityMap ? (
+              <CityViewport
+                map={cityMap}
+                scenario={scenario}
+                emergencyDistrict={emergencyDistrict}
+                result={result}
+                missionId={missionId}
+                onReplayMission={handleReplay}
+                onMissionPhaseChange={setMissionPhase}
+                onFirePhaseChange={setFirePhase}
+                simpleMode={uiMode === 'simple'}
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 py-14 text-center">
+                <MapPin className="h-7 w-7 text-slate-500" />
+                <p className="mt-2 text-sm text-slate-300">City map unavailable</p>
+              </div>
+            )}
+          </div>
+
+          {comparison && (
+            <ModeComparison
+              comparison={comparison}
+              onDismiss={() => setComparison(null)}
             />
-          ) : cityMap ? (
-            <CityViewport
-              map={cityMap}
-              scenario={scenario}
-              emergencyDistrict={emergencyDistrict}
+          )}
+
+          {cityMap?.initial_hospitals && cityMap.initial_hospitals.length > 0 && (
+            <HospitalResourcesPanel
+              initialHospitals={cityMap.initial_hospitals}
               result={result}
-              missionId={missionId}
-              onReplayMission={handleReplay}
-              onMissionPhaseChange={setMissionPhase}
-              simpleMode={uiMode === 'simple'}
+              missionPhase={missionPhase}
+              advanced={uiMode === 'advanced'}
             />
-          ) : (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 py-14 text-center">
-              <MapPin className="h-7 w-7 text-slate-500" />
-              <p className="mt-2 text-sm text-slate-300">City map unavailable</p>
-            </div>
           )}
         </div>
 
-        {/* Right-Side Crisis Control Panel */}
-        <aside className="glass-panel flex flex-col justify-between rounded-2xl p-3.5 xl:col-span-3">
+        {/* Right-Side Crisis Control Panel — independent height (never stretches map!) */}
+        <aside className="glass-panel flex min-w-0 flex-col rounded-2xl p-3.5 xl:col-span-3">
           <div className="space-y-3">
             {/* Balanced Emergency Location Selector (3 for Classic, centered 3+2 for Expanded) */}
             <div>
@@ -893,6 +940,47 @@ export function CrisisSimulatorView({
               )}
             </div>
 
+            {/* Compact Patient Severity Selector */}
+            <div>
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Patient Severity
+              </p>
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900/70 p-1">
+                {SEVERITY_OPTIONS.map((sev) => {
+                  const selected = patientSeverity === sev.value;
+                  return (
+                    <button
+                      key={sev.value}
+                      type="button"
+                      disabled={busy}
+                      title={`Requires: ${sev.hint}`}
+                      onClick={() => {
+                        setPatientSeverity(sev.value);
+                        if (result && result.patient_severity !== sev.value) {
+                          setMissionId(0);
+                          setResult(null);
+                          setIsPlayingEvents(false);
+                        }
+                      }}
+                      className={cn(
+                        'rounded-lg px-2 py-1 text-[10.5px] font-semibold transition disabled:opacity-60',
+                        selected
+                          ? sev.value === 'critical'
+                            ? 'bg-rose-500/25 text-rose-100 ring-1 ring-rose-400/55'
+                            : 'bg-sky-500/20 text-sky-100 ring-1 ring-sky-400/45'
+                          : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100',
+                      )}
+                    >
+                      {sev.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1 px-0.5 text-[9.5px] text-slate-500">
+                Requires: {patientSeverity === 'critical' ? 'ICU bed (independent pool)' : 'General / emergency bed'}
+              </p>
+            </div>
+
             {/* Grouped Crisis Conditions (Basic 4 + Expandable Advanced 6) */}
             <div>
               <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -933,18 +1021,28 @@ export function CrisisSimulatorView({
               <button
                 type="button"
                 onClick={() => setShowAdvancedCrises((prev) => !prev)}
-                className="mt-2 flex w-full items-center justify-between rounded-lg bg-slate-900/45 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-300 transition hover:bg-slate-800/60"
+                className="mt-2 flex w-full items-center justify-between gap-2 rounded-lg bg-slate-900/55 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-300 transition hover:bg-slate-800/65"
               >
-                <span>Advanced Crises (6)</span>
+                <span className="truncate">
+                  Advanced Crises (6)
+                  {!showAdvancedCrises &&
+                    SCENARIO_OPTIONS.some(
+                      (o) => o.group === 'advanced' && o.value === scenario,
+                    ) && (
+                      <span className="ml-1.5 normal-case font-medium text-white">
+                        · {getScenarioLabel(scenario)}
+                      </span>
+                    )}
+                </span>
                 {showAdvancedCrises ? (
-                  <ChevronUp className="h-3 w-3" />
+                  <ChevronUp className="h-3.5 w-3.5 shrink-0" />
                 ) : (
-                  <ChevronDown className="h-3 w-3" />
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                 )}
               </button>
 
               {showAdvancedCrises && (
-                <div className="mt-1 grid grid-cols-1 gap-1">
+                <div className="mt-1 grid max-h-[210px] grid-cols-1 gap-1 overflow-y-auto pr-1">
                   {SCENARIO_OPTIONS.filter((o) => o.group === 'advanced').map((opt) => {
                     const Icon = opt.icon;
                     const selected = scenario === opt.value;
@@ -1110,18 +1208,10 @@ export function CrisisSimulatorView({
         </aside>
       </section>
 
-      {/* INLINE COMPARISON RESULT */}
-      {comparison && (
-        <ModeComparison
-          comparison={comparison}
-          onDismiss={() => setComparison(null)}
-        />
-      )}
-
-      {/* ---------------- SIMPLE MODE: Compact 4 Agent Cards + Timeline ---------------- */}
+      {/* ---------------- SIMPLE MODE: Compact 5 Agent Cards (incl. Hospital) + Timeline ---------------- */}
       {uiMode === 'simple' && (
         <section className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-12">
-          <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 xl:col-span-7">
+          <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:col-span-7">
             {AGENT_ORDER.map((id) => {
               const info = SIMPLE_AGENT_INFO[id];
               const Icon = info.icon;
@@ -1169,6 +1259,221 @@ export function CrisisSimulatorView({
                       : report
                         ? report.message
                         : info.idleText}
+                  </p>
+                </article>
+              );
+            })}
+
+            {/* Genuine Hospital Agent card synchronized with shared playback */}
+            {(() => {
+              const hospStatus = running
+                ? 'Evaluating'
+                : !result
+                  ? 'Standby'
+                  : result.mission_status === 'failed'
+                    ? 'Rejected'
+                    : missionPhase === 'arrived'
+                      ? 'Admitted'
+                      : missionPhase === 'to_hospital' || missionPhase === 'entering_hospital'
+                        ? 'Reserved'
+                        : 'Evaluating';
+              const hospMsg = running
+                ? 'Evaluating bed capacity and power…'
+                : !result
+                  ? 'Monitoring general and ICU bed pools.'
+                  : result.mission_status === 'failed'
+                    ? result.hospital_agent?.message ?? result.failure_reason ?? 'No eligible hospital.'
+                    : missionPhase === 'arrived'
+                      ? result.hospital_agent?.message ?? 'Patient admitted.'
+                      : missionPhase === 'to_hospital' || missionPhase === 'entering_hospital'
+                        ? `Reserved 1 ${(result.required_resource ?? 'general').toUpperCase()} bed at ${result.destination?.hospital ?? 'hospital'}.`
+                        : `Checking ${(result.required_resource ?? 'general').toUpperCase()} bed availability across hospitals.`;
+
+              return (
+                <article
+                  className={cn(
+                    'glass-panel self-start rounded-xl px-3.5 py-3 transition-all',
+                    (hospStatus === 'Reserved' || hospStatus === 'Admitted') &&
+                      'ring-1 ring-sky-400/50',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/25">
+                        <Hospital className="h-3.5 w-3.5" />
+                      </span>
+                      <h3 className="text-[13px] font-semibold text-white">
+                        Hospital Agent
+                      </h3>
+                    </div>
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                        hospStatus === 'Admitted'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : hospStatus === 'Reserved'
+                            ? 'bg-cyan-500/15 text-cyan-300'
+                            : hospStatus === 'Rejected'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : hospStatus === 'Evaluating'
+                                ? 'bg-amber-500/15 text-amber-300'
+                                : 'bg-slate-800 text-slate-400',
+                      )}
+                    >
+                      {hospStatus}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-snug text-slate-300">
+                    {hospMsg}
+                  </p>
+                </article>
+              );
+            })()}
+
+            {/* Fire & Rescue, Weather, and Infrastructure Agent cards */}
+            {[
+              (() => {
+                const fr = result?.fire_response;
+                const liveFirePhase: FirePlaybackPhase = !fr?.active
+                  ? 'standby'
+                  : fr.status === 'unavailable' || fr.status === 'failed'
+                    ? fr.status
+                    : firePhase;
+                const statusLabel = running
+                  ? 'Evaluating'
+                  : !fr?.active
+                    ? 'Standby'
+                    : FIRE_PHASE_LABEL[liveFirePhase];
+                const tone =
+                  liveFirePhase === 'contained'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : liveFirePhase === 'failed' || liveFirePhase === 'unavailable'
+                      ? 'bg-rose-500/15 text-rose-300'
+                      : liveFirePhase === 'dispatched' ||
+                          liveFirePhase === 'responding' ||
+                          liveFirePhase === 'on_scene' ||
+                          liveFirePhase === 'suppression'
+                        ? 'bg-orange-500/20 text-orange-200'
+                        : 'bg-slate-800 text-slate-400';
+                let msg =
+                  fr?.message ?? 'Monitoring city profile for fire incidents.';
+                if (running) {
+                  msg = 'Checking fire station routes…';
+                } else if (fr?.active && fr.response_minutes !== null) {
+                  const st = fr.station_name ?? fr.station_junction ?? 'Fire Station';
+                  if (liveFirePhase === 'contained') {
+                    msg = `${st}: contained (${fr.response_minutes}m response + ${fr.suppression_minutes}m suppression).`;
+                  } else if (liveFirePhase === 'suppression') {
+                    msg = `${st} suppressing fire (${fr.suppression_minutes}m suppression duration).`;
+                  } else if (liveFirePhase === 'on_scene') {
+                    msg = `${st} arrived on scene at ${fr.incident_junction ?? 'incident'}.`;
+                  } else if (
+                    liveFirePhase === 'responding' ||
+                    liveFirePhase === 'dispatched'
+                  ) {
+                    msg = `${st} responding (${fr.response_minutes}m route, ${fr.suppression_minutes}m suppression).`;
+                  }
+                }
+                return {
+                  key: 'fire',
+                  name: 'Fire & Rescue Agent',
+                  icon: Flame,
+                  iconBg: 'bg-orange-500/15 text-orange-300 ring-1 ring-orange-500/25',
+                  status: statusLabel,
+                  msg,
+                  tone,
+                  highlight:
+                    liveFirePhase === 'dispatched' ||
+                    liveFirePhase === 'responding' ||
+                    liveFirePhase === 'on_scene' ||
+                    liveFirePhase === 'suppression',
+                };
+              })(),
+              {
+                key: 'weather',
+                name: 'Weather Agent',
+                icon: CloudRain,
+                iconBg: 'bg-blue-500/15 text-blue-300 ring-1 ring-blue-500/25',
+                status: running
+                  ? 'Assessing'
+                  : !result?.weather_assessment
+                    ? 'Clear'
+                    : result.weather_assessment.active
+                      ? result.weather_assessment.severity.toUpperCase()
+                      : 'Clear',
+                msg: running
+                  ? 'Checking flood advisories…'
+                  : result?.weather_assessment?.message ??
+                    'No active flood hazards.',
+                tone:
+                  result?.weather_assessment?.severity === 'severe'
+                    ? 'bg-rose-500/15 text-rose-300'
+                    : result?.weather_assessment?.severity === 'moderate'
+                      ? 'bg-amber-500/15 text-amber-300'
+                      : 'bg-slate-800 text-slate-400',
+                highlight: false,
+              },
+              {
+                key: 'infrastructure',
+                name: 'Infrastructure Agent',
+                icon: Wrench,
+                iconBg: 'bg-purple-500/15 text-purple-300 ring-1 ring-purple-500/25',
+                status: running
+                  ? 'Checking'
+                  : !result?.infrastructure_assessment
+                    ? 'Ready'
+                    : result.infrastructure_assessment.status === 'nominal'
+                      ? 'Nominal'
+                      : result.infrastructure_assessment.status === 'stabilized'
+                        ? 'Stabilized'
+                        : 'Degraded',
+                msg: running
+                  ? 'Evaluating road access & recovery…'
+                  : result?.infrastructure_assessment?.message ??
+                    'Monitoring road accessibility and facilities.',
+                tone:
+                  result?.infrastructure_assessment?.status === 'degraded'
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : result?.infrastructure_assessment?.status === 'stabilized'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400',
+                highlight: false,
+              },
+            ].map((ag) => {
+              const Icon = ag.icon;
+              return (
+                <article
+                  key={ag.key}
+                  className={cn(
+                    'glass-panel self-start rounded-xl px-3.5 py-3 transition-all',
+                    ag.highlight && 'ring-1 ring-orange-400/60 shadow-[0_0_20px_-8px_rgba(251,146,60,0.7)]',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
+                          ag.iconBg,
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </span>
+                      <h3 className="text-[13px] font-semibold text-white">
+                        {ag.name}
+                      </h3>
+                    </div>
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                        ag.tone,
+                      )}
+                    >
+                      {ag.status}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-snug text-slate-300">
+                    {ag.msg}
                   </p>
                 </article>
               );
@@ -1265,6 +1570,154 @@ export function CrisisSimulatorView({
                   />
                 );
               })}
+              <AgentCard
+                id="hospital"
+                statusLabel={
+                  running
+                    ? 'EVALUATING'
+                    : !result
+                      ? 'STANDBY'
+                      : result.mission_status === 'failed'
+                        ? 'REJECTED'
+                        : missionPhase === 'arrived'
+                          ? 'ADMITTED'
+                          : missionPhase === 'to_hospital' || missionPhase === 'entering_hospital'
+                            ? 'RESERVED'
+                            : 'EVALUATING'
+                }
+                statusTone={
+                  running
+                    ? 'working'
+                    : !result
+                      ? 'neutral'
+                      : result.mission_status === 'failed'
+                        ? 'error'
+                        : missionPhase === 'arrived'
+                          ? 'done'
+                          : 'working'
+                }
+                message={
+                  running
+                    ? 'Evaluating bed capacity and power…'
+                    : !result
+                      ? 'Monitoring independent general & ICU bed pools.'
+                      : result.mission_status === 'failed'
+                        ? result.hospital_agent?.message ?? result.failure_reason ?? 'No eligible hospital.'
+                        : missionPhase === 'arrived'
+                          ? result.hospital_agent?.message ?? 'Patient admitted.'
+                          : `1 ${(result.required_resource ?? 'general').toUpperCase()} bed reserved at ${result.destination?.hospital ?? 'destination'}.`
+                }
+                proposal={result?.hospital_agent?.proposal || undefined}
+                highlighted={activeActorSet.has('hospital')}
+                onClick={() =>
+                  setSelectedActor((prev) => (prev === 'hospital' ? 'all' : 'hospital'))
+                }
+              />
+              {(() => {
+                const fr = result?.fire_response;
+                const liveFirePhase: FirePlaybackPhase = !fr?.active
+                  ? 'standby'
+                  : fr.status === 'unavailable' || fr.status === 'failed'
+                    ? fr.status
+                    : firePhase;
+                return (
+                  <AgentCard
+                    id="fire"
+                    statusLabel={
+                      running
+                        ? 'EVALUATING'
+                        : !fr?.active
+                          ? 'STANDBY'
+                          : FIRE_PHASE_LABEL[liveFirePhase].toUpperCase()
+                    }
+                    statusTone={
+                      running
+                        ? 'working'
+                        : liveFirePhase === 'contained'
+                          ? 'done'
+                          : liveFirePhase === 'failed' || liveFirePhase === 'unavailable'
+                            ? 'error'
+                            : liveFirePhase === 'dispatched' ||
+                                liveFirePhase === 'responding' ||
+                                liveFirePhase === 'on_scene' ||
+                                liveFirePhase === 'suppression'
+                              ? 'working'
+                              : 'neutral'
+                    }
+                    message={
+                      fr?.active && fr.response_minutes !== null && liveFirePhase !== 'contained'
+                        ? `${fr.station_name ?? fr.station_junction ?? 'Fire Station'} — ${FIRE_PHASE_LABEL[liveFirePhase]} (${fr.response_minutes}m response · ${fr.suppression_minutes}m suppression).`
+                        : fr?.message ??
+                          'Monitoring city profile for active fire incidents.'
+                    }
+                    proposal={
+                      fr?.route_roads?.length
+                        ? `Route: ${fr.route_roads.join(' → ')} (${fr.response_minutes}m + ${fr.suppression_minutes}m supp.)`
+                        : undefined
+                    }
+                    highlighted={
+                      activeActorSet.has('fire') ||
+                      liveFirePhase === 'responding' ||
+                      liveFirePhase === 'suppression'
+                    }
+                    onClick={() =>
+                      setSelectedActor((prev) => (prev === 'fire' ? 'all' : 'fire'))
+                    }
+                  />
+                );
+              })()}
+              <AgentCard
+                id="weather"
+                statusLabel={
+                  result?.weather_assessment?.active
+                    ? result.weather_assessment.severity.toUpperCase()
+                    : 'CLEAR'
+                }
+                statusTone={
+                  result?.weather_assessment?.severity === 'severe'
+                    ? 'error'
+                    : result?.weather_assessment?.severity === 'moderate'
+                      ? 'working'
+                      : 'neutral'
+                }
+                message={
+                  result?.weather_assessment?.message ??
+                  'No active flood hazards.'
+                }
+                proposal={result?.weather_agent?.proposal || undefined}
+                highlighted={activeActorSet.has('weather')}
+                onClick={() =>
+                  setSelectedActor((prev) => (prev === 'weather' ? 'all' : 'weather'))
+                }
+              />
+              <AgentCard
+                id="infrastructure"
+                statusLabel={
+                  result?.infrastructure_assessment?.status.toUpperCase() ?? 'READY'
+                }
+                statusTone={
+                  result?.infrastructure_assessment?.status === 'degraded'
+                    ? 'working'
+                    : result?.infrastructure_assessment?.status === 'stabilized'
+                      ? 'done'
+                      : 'neutral'
+                }
+                message={
+                  result?.infrastructure_assessment?.message ??
+                  'Monitoring road accessibility and recovery status.'
+                }
+                proposal={
+                  result?.infrastructure_assessment?.pending_recovery?.length
+                    ? `Pending: ${result.infrastructure_assessment.pending_recovery.join(' · ')}`
+                    : undefined
+                }
+                highlighted={activeActorSet.has('infrastructure')}
+                onClick={() =>
+                  setSelectedActor((prev) =>
+                    prev === 'infrastructure' ? 'all' : 'infrastructure',
+                  )
+                }
+              />
             </div>
           </section>
 

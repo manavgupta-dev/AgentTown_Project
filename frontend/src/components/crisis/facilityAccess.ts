@@ -14,7 +14,7 @@ import type { GridCoord, IsoLayout, Point2D } from './cityGeometry';
 
 export interface FacilityAccessSpec {
   facilityId: string;
-  kind: 'ambulance_station' | 'hospital';
+  kind: 'ambulance_station' | 'hospital' | 'fire_station';
   junctionId: string;
   /** Visual building center in isometric grid coordinates (col, row). */
   buildingGrid: GridCoord;
@@ -65,6 +65,21 @@ export const EXPANDED_FACILITY_ACCESS: Record<string, FacilityAccessSpec> = {
     junctionId: 'E2',
     buildingGrid: { col: 1.52, row: 3.48 },
     entranceGrid: { col: 1.26, row: 3.74 },
+  },
+  // 2 Fire Stations (outer west/east terraces, entrances facing authoritative junctions B1 & D5)
+  'fire-b1': {
+    facilityId: 'fire-b1',
+    kind: 'fire_station',
+    junctionId: 'B1',
+    buildingGrid: { col: -0.52, row: 1.0 },
+    entranceGrid: { col: -0.2, row: 1.0 },
+  },
+  'fire-d5': {
+    facilityId: 'fire-d5',
+    kind: 'fire_station',
+    junctionId: 'D5',
+    buildingGrid: { col: 4.52, row: 3.0 },
+    entranceGrid: { col: 4.2, row: 3.0 },
   },
 };
 
@@ -133,4 +148,37 @@ export function buildStage2VisualPath(
     ? [...stage2JunctionPoints, hospitalEntrance]
     : [...stage2JunctionPoints];
   return dedupePolyline(raw);
+}
+
+/**
+ * Build complete visual Fire Response polyline:
+ *   selected fire station entrance bay -> station junction -> ...backend route... -> safe stop before incident core
+ *
+ * Keeps the fire engine directly on the authoritative road network while stopping
+ * slightly short of the incident flame marker so sprites never overlap.
+ */
+export function buildFireVisualPath(
+  stationEntrance: Point2D | null,
+  fireRouteJunctionPoints: Point2D[],
+  safeStopPullbackPx = 14,
+): Point2D[] {
+  if (fireRouteJunctionPoints.length === 0) return [];
+  const raw = stationEntrance
+    ? [stationEntrance, ...fireRouteJunctionPoints]
+    : [...fireRouteJunctionPoints];
+  const deduped = dedupePolyline(raw);
+  if (deduped.length < 2 || safeStopPullbackPx <= 0) return deduped;
+
+  const last = deduped[deduped.length - 1];
+  const prev = deduped[deduped.length - 2];
+  const dx = last.x - prev.x;
+  const dy = last.y - prev.y;
+  const segLen = Math.hypot(dx, dy);
+  if (segLen <= safeStopPullbackPx + 4) return deduped;
+
+  const ratio = (segLen - safeStopPullbackPx) / segLen;
+  return [
+    ...deduped.slice(0, -1),
+    { x: prev.x + dx * ratio, y: prev.y + dy * ratio },
+  ];
 }

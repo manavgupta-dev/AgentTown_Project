@@ -1,8 +1,12 @@
 import {
   Ambulance,
+  CloudRain,
+  Flame,
+  Hospital,
   Network,
   Recycle,
   TrafficCone,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
@@ -22,13 +26,26 @@ interface AgentNegotiationFlowProps {
 
 const NODE_POSITIONS: Record<CityActorId, { x: number; y: number }> = {
   coordinator: { x: 260, y: 150 },
-  emergency: { x: 100, y: 66 },
-  electricity: { x: 420, y: 66 },
-  traffic: { x: 100, y: 234 },
-  waste: { x: 420, y: 234 },
+  emergency: { x: 86, y: 58 },
+  electricity: { x: 434, y: 58 },
+  traffic: { x: 86, y: 150 },
+  waste: { x: 434, y: 150 },
+  hospital: { x: 260, y: 36 },
+  fire: { x: 112, y: 248 },
+  weather: { x: 260, y: 264 },
+  infrastructure: { x: 408, y: 248 },
 };
 
-const SPOKE_AGENTS: CityActorId[] = ['emergency', 'electricity', 'traffic', 'waste'];
+const SPOKE_AGENTS: CityActorId[] = [
+  'emergency',
+  'electricity',
+  'traffic',
+  'waste',
+  'hospital',
+  'fire',
+  'weather',
+  'infrastructure',
+];
 
 const LINK_COLOR: Record<'cyan' | 'emerald' | 'amber' | 'rose', string> = {
   cyan: '#22d3ee',
@@ -50,6 +67,14 @@ function ActorGlyph({ id }: { id: CityActorId }) {
       return <TrafficCone className={cls} />;
     case 'waste':
       return <Recycle className={cls} />;
+    case 'hospital':
+      return <Hospital className={cls} />;
+    case 'fire':
+      return <Flame className={cls} />;
+    case 'weather':
+      return <CloudRain className={cls} />;
+    case 'infrastructure':
+      return <Wrench className={cls} />;
   }
 }
 

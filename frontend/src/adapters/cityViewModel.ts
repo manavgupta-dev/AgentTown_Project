@@ -68,6 +68,7 @@ export interface CityHospitalVM {
   isOutage: boolean;
   isUnavailable: boolean;
   hasBackupPower: boolean;
+  statusBadge: 'available' | 'limited' | 'full' | 'offline';
 }
 
 export interface CityAmbulanceStationVM {
@@ -138,6 +139,30 @@ export interface DecorativeLayerHints {
   districtNames: string[];
 }
 
+export interface CityFireResponseVM {
+  active: boolean;
+  status:
+    | 'standby'
+    | 'dispatched'
+    | 'responding'
+    | 'on_scene'
+    | 'contained'
+    | 'failed'
+    | 'unavailable';
+  incidentJunction: string | null;
+  incidentLabel: string | null;
+  stationId: string | null;
+  stationName: string | null;
+  stationJunction: string | null;
+  routeNodes: string[];
+  routeRoads: string[];
+  responseMinutes: number | null;
+  suppressionMinutes: number;
+  totalMinutes: number | null;
+  message: string;
+  hasValidRoute: boolean;
+}
+
 export interface CityViewModel {
   schemaVersion: string;
   profile: CityProfileId;
@@ -174,6 +199,7 @@ export interface CityViewModel {
   metrics: SimulationMetricsContract | null;
   crisis: CityCrisisVM;
   waste: CityWasteVM;
+  fireResponse: CityFireResponseVM;
   decorative: DecorativeLayerHints;
 }
 
@@ -473,6 +499,14 @@ export function buildCityViewModel(params: {
     const backedUp = isBlackout && affected && backupTarget === h.name;
     const outage = isBlackout && affected && (!result || backupTarget !== h.name);
     const isUnavailable = unavailableSet.has(h.junction);
+    const stateMatch =
+      result?.hospital_states_final?.find((s) => s.junction === h.junction) ??
+      map.initial_hospitals?.find((s) => s.junction === h.junction);
+    const statusBadge: CityHospitalVM['statusBadge'] = outage
+      ? 'offline'
+      : isUnavailable
+        ? 'full'
+        : stateMatch?.status_badge ?? 'available';
     return {
       id: h.id ?? `hospital-${h.junction.toLowerCase()}`,
       name: h.name,
@@ -483,8 +517,54 @@ export function buildCityViewModel(params: {
       isOutage: outage,
       isUnavailable,
       hasBackupPower: backedUp,
+      statusBadge,
     };
   });
+
+  const fireRespRaw = result?.fire_response;
+  const fireCanRoute = Boolean(
+    fireRespRaw &&
+      fireRespRaw.active &&
+      fireRespRaw.status !== 'failed' &&
+      fireRespRaw.status !== 'unavailable' &&
+      fireRespRaw.route_nodes.length >= 2 &&
+      fireRespRaw.response_minutes !== null,
+  );
+  const fireResponse: CityFireResponseVM = fireRespRaw
+    ? {
+        active: fireRespRaw.active,
+        status: fireRespRaw.status,
+        incidentJunction: fireRespRaw.incident_junction,
+        incidentLabel: fireRespRaw.incident_label,
+        stationId: fireRespRaw.station_id,
+        stationName: fireRespRaw.station_name,
+        stationJunction: fireRespRaw.station_junction,
+        routeNodes: fireCanRoute ? fireRespRaw.route_nodes : [],
+        routeRoads: fireCanRoute ? fireRespRaw.route_roads : [],
+        responseMinutes: fireCanRoute ? fireRespRaw.response_minutes : null,
+        suppressionMinutes: fireRespRaw.suppression_minutes ?? 0,
+        totalMinutes: fireCanRoute ? fireRespRaw.total_minutes : null,
+        message: fireRespRaw.message,
+        hasValidRoute: fireCanRoute,
+      }
+    : {
+        active: Boolean(fireIncident),
+        status: 'standby',
+        incidentJunction: fireIncident?.junction ?? null,
+        incidentLabel: fireIncident?.label ?? null,
+        stationId: null,
+        stationName: null,
+        stationJunction: null,
+        routeNodes: [],
+        routeRoads: [],
+        responseMinutes: null,
+        suppressionMinutes: 0,
+        totalMinutes: null,
+        message: fireIncident
+          ? 'Fire hazard active — run simulation to dispatch Fire & Rescue.'
+          : 'No active fire incident.',
+        hasValidRoute: false,
+      };
 
   return {
     schemaVersion: result?.snapshot?.schema_version ?? map.schema_version ?? '2.0',
@@ -551,6 +631,7 @@ export function buildCityViewModel(params: {
       unresolvedHazards: result?.unresolved_hazards ?? [],
     },
     waste,
+    fireResponse,
     decorative: {
       ambientTrafficRoadIds: roads
         .filter((r) => !r.isClosed && !wasteBlockedSet.has(r.id))

@@ -451,6 +451,7 @@ def get_city_map(profile_id: str = DEFAULT_CITY_PROFILE) -> dict:
         "waste_blocked_roads": sorted(profile.waste_blocked_roads),
         "pickup_minutes": profile.pickup_minutes,
         "available_crises": _list_crises_safe(profile),
+        "initial_hospitals": _build_initial_hospitals(profile),
     }
 
 
@@ -458,3 +459,18 @@ def _list_crises_safe(profile: CityProfile) -> list[dict]:
     from agents.crises import list_public_crises
 
     return list_public_crises(profile)
+
+
+def _build_initial_hospitals(profile: CityProfile) -> list[dict]:
+    from agents.base import CityContext
+    from agents.hospital import HospitalAgent
+
+    ctx = CityContext(
+        crisis_name="normal",
+        blackout=False,
+        closed_roads=frozenset(),
+        emergency_junction=profile.emergency_locations[profile.default_emergency_district]["junction"],
+        profile=profile,
+    )
+    states = HospitalAgent().init_states(ctx, backup_target="none")
+    return [states[h["junction"]].to_dict() for h in profile.hospitals]

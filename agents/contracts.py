@@ -22,7 +22,19 @@ SOURCE_MODEL: Literal["9-junction-agent-simulator"] = "9-junction-agent-simulato
 CityProfileId = Literal["classic", "expanded"]
 SourceModelId = Literal["9-junction-agent-simulator", "25-junction-expanded-simulator"]
 
-ActorId = Literal["emergency", "electricity", "traffic", "waste", "coordinator"]
+ActorId = Literal[
+    "emergency",
+    "electricity",
+    "traffic",
+    "waste",
+    "hospital",
+    "fire",
+    "weather",
+    "infrastructure",
+    "coordinator",
+]
+PatientSeverity = Literal["stable", "urgent", "critical"]
+RequiredBedPool = Literal["general", "icu"]
 CrisisPreset = Literal[
     "normal",
     "blackout",
@@ -115,7 +127,7 @@ class CrisisRecord(BaseModel):
 
 class ScenarioConfig(BaseModel):
     """
-    Validated input contract for the existing four crisis presets across
+    Validated input contract for the existing crisis presets across
     supported modern city profiles. Rejects unknown/unsupported fields (extra='forbid').
     """
 
@@ -125,6 +137,7 @@ class ScenarioConfig(BaseModel):
     crisis: CrisisPreset = "normal"
     coordinated: bool = True
     emergency_location: EmergencyDistrictId = "central"
+    patient_severity: PatientSeverity = "urgent"
 
 
 class MissionLeg(BaseModel):
@@ -178,6 +191,12 @@ class AgentDecisionRecord(BaseModel):
         "congestion_mitigation",
         "flood_check",
         "fire_hazard_check",
+        "hospital_capacity_check",
+        "bed_reservation",
+        "patient_admission",
+        "fire_response",
+        "weather_assessment",
+        "infrastructure_assessment",
         "route_calculation",
         "hospital_selection",
         "waste_corridor",

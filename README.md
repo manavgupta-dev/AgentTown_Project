@@ -78,6 +78,39 @@ AgentTown_Project/
 
 ---
 
+## Intelligent Hospital Agent & Bed Capacity (`agents/hospital.py`)
+
+AgentTown includes a dedicated rule-based **Hospital Agent** managing two strictly **independent** bed pools per hospital (ICU beds are never counted as general beds):
+
+- **`general` pool:** serves `stable` and `urgent` *(default)* patients.
+- **`icu` pool:** serves `critical` patients.
+
+Strict capacity invariant enforced per mutation: `occupied + reserved <= total`, `available >= 0`.
+
+| Profile | Hospital | Junction | General Beds (initial occ.) | ICU Beds (initial occ.) |
+|---|---|---|---|---|
+| Classic (`9J`) | North Hospital | `A3` | 20 (12) | 6 (5) |
+| Classic (`9J`) | South Hospital | `C3` | 18 (12) | 6 (3) |
+| Expanded (`25J`) | North Medical Center | `A5` | 24 (18) | 8 (5) |
+| Expanded (`25J`) | Central General Hospital | `C4` | 28 (22) | 8 (7) |
+| Expanded (`25J`) | South Community Hospital | `E2` | 16 (10) | 4 (2) |
+
+- **Eligibility vs. ranking:** Power, admission suspension (`hospital_overcapacity`), and required pool availability are checked first (machine-readable codes: `admission_suspended`, `insufficient_power`, `no_general_beds`, `no_icu_beds`, `no_route`). Eligible hospitals are ranked by lowest Stage 2 travel time, with lower required-pool utilization as secondary tie-breaker and hospital list order as tertiary tie-breaker.
+- **Reservation lifecycle:** `reserved → admitted` (duplicate-safe, overflow-safe, idempotent admission, `release()` on abort/failure). Independent runs create fresh per-simulation state (no leaked occupancy).
+- **Important note:** Simplified deterministic simulation rules — **not** real clinical triage guidance.
+
+---
+
+## Specialized Batch 1 Agents (`agents/fire.py`, `weather.py`, `infrastructure.py`)
+
+Alongside the 4 core agents (`Emergency`, `Traffic`, `Electricity`, `Waste`) and `HospitalAgent`, AgentTown 2.0 includes:
+
+- **Fire & Rescue Agent (`agents/fire.py`):** Activates during `building_fire` and `citywide_disaster`. Dispatches the nearest reachable fire station (`B1` or `D5` in Expanded City) using shared Dijkstra routing and records `SUPPRESSION_MINUTES = 6` (`standby → dispatched → responding → on_scene → contained`, or honest `unavailable` on Classic City / `failed` when unreachable).
+- **Weather Agent (`agents/weather.py`):** Assesses flood severity (`none` / `moderate` / `severe`), affected districts, and flood-closed vs. slow roads directly from crisis configuration with **zero duplicated road penalties** (no external weather API).
+- **Infrastructure Agent (`agents/infrastructure.py`):** Tracks road accessibility, impacted facilities, resolved interventions (`signal_timing_mitigation`, `backup_power:*`, `fire_contained:*`), and honestly pending recovery actions (`road_reopening_pending:*`).
+
+---
+
 ## Four Agents & Coordinator Logic
 
 | Component | Responsibility |

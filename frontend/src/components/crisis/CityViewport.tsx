@@ -3,6 +3,7 @@ import { AlertTriangle, Box, Map } from 'lucide-react';
 import { buildCityViewModel } from '../../adapters/cityViewModel';
 import {
   useMissionPlayback,
+  type FirePlaybackPhase,
   type MissionPhase,
 } from '../../hooks/useMissionPlayback';
 import { cn } from '../../utils/cn';
@@ -35,6 +36,8 @@ interface CityViewportProps {
   onReplayMission?: () => void;
   /** Reports live animation phase to parent so badges & timeline stay in sync. */
   onMissionPhaseChange?: (phase: MissionPhase) => void;
+  /** Reports live fire engine lifecycle phase from the same shared clock. */
+  onFirePhaseChange?: (phase: FirePlaybackPhase) => void;
   /** Hides road/junction IDs and technical badges for a clean Simple Mode view. */
   simpleMode?: boolean;
 }
@@ -55,6 +58,7 @@ export function CityViewport({
   missionId,
   onReplayMission,
   onMissionPhaseChange,
+  onFirePhaseChange,
   simpleMode = false,
 }: CityViewportProps) {
   const [renderMode, setRenderMode] = useState<CityRenderMode>('isometric');
@@ -97,11 +101,18 @@ export function CityViewport({
     }
   }, [threeDDisabled, renderMode]);
 
-  // Single mission playback controller shared across renderer switches
+  // Single mission playback controller shared across renderer switches AND Fire & Rescue
   const playback = useMissionPlayback({
     missionId,
     hasValidMission: vm.mission.hasResult,
+    ambulanceTotalMinutes:
+      vm.metrics?.total_mission_minutes ?? vm.missions[0]?.total_minutes ?? null,
+    fireActive: vm.fireResponse.active,
+    fireStatus: vm.fireResponse.status,
+    fireResponseMinutes: vm.fireResponse.responseMinutes,
+    fireSuppressionMinutes: vm.fireResponse.suppressionMinutes,
     onPhaseChange: onMissionPhaseChange,
+    onFirePhaseChange,
   });
 
   const handleReplay = useCallback(() => {

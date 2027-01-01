@@ -1266,7 +1266,7 @@ export function SimMapPreview({
                         badgeTone: 'amber',
                         lines: [
                           `Junction: ${vm.crisis.fireIncident!.junction}`,
-                          'Safety restrictions active; no fire suppression agent yet',
+                          'Fire response unavailable: no fire station in Classic City',
                         ],
                       },
                       e,

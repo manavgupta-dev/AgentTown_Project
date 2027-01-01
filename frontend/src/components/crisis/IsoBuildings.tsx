@@ -553,6 +553,50 @@ export function TrafficSignal({
   );
 }
 
+/** Detailed simulated fire engine rotated along travel direction with amber/red beacon */
+export function FireEngineSprite({
+  x,
+  y,
+  angleDeg,
+  suppressing = false,
+}: {
+  x: number;
+  y: number;
+  angleDeg: number;
+  suppressing?: boolean;
+}) {
+  return (
+    <g transform={`translate(${x}, ${y})`}>
+      <ellipse
+        cx={0}
+        cy={2}
+        rx={21}
+        ry={11}
+        fill={suppressing ? 'rgba(56,189,248,0.28)' : 'rgba(249,115,22,0.34)'}
+        className="anim-beacon-pulse"
+      />
+      <g transform={`rotate(${angleDeg})`}>
+        {/* Headlight cone */}
+        <polygon points="12,-3.5 32,-10 32,10 12,3.5" fill="rgba(254,243,199,0.26)" />
+        {/* Shadow */}
+        <rect x={-16} y={-6} width={31} height={15} rx={3.5} fill="rgba(2,6,23,0.62)" />
+        {/* Crimson fire engine body */}
+        <rect x={-15} y={-8} width={30} height={15} rx={3.5} fill="#dc2626" stroke="#fdba74" strokeWidth={1.3} />
+        {/* Cab windshield */}
+        <rect x={7} y={-5.8} width={5.8} height={10.6} rx={1.2} fill="#0ea5e9" opacity={0.9} />
+        {/* White stripe */}
+        <rect x={-14} y={-1.2} width={20} height={2.4} rx={0.5} fill="#fef3c7" opacity={0.95} />
+        {/* Roof ladder rails */}
+        <rect x={-13} y={-5} width={16} height={1.4} rx={0.4} fill="#e2e8f0" opacity={0.92} />
+        <rect x={-13} y={3.4} width={16} height={1.4} rx={0.4} fill="#e2e8f0" opacity={0.92} />
+        {/* Flashing amber/red beacon */}
+        <circle cx={4.2} cy={-4} r={2.6} fill="#fb923c" className="anim-siren-red" />
+        <circle cx={4.2} cy={3.4} r={2.6} fill="#fde047" className="anim-siren-blue" />
+      </g>
+    </g>
+  );
+}
+
 /** Detailed simulated ambulance rotated along travel direction with flashing lights */
 export function AmbulanceSprite({ x, y, angleDeg }: { x: number; y: number; angleDeg: number }) {
   return (

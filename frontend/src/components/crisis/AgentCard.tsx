@@ -1,9 +1,13 @@
 import { motion } from 'framer-motion';
 import {
   Ambulance,
+  CloudRain,
+  Flame,
+  Hospital,
   Network,
   Recycle,
   TrafficCone,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
@@ -61,6 +65,34 @@ const CARD_META: Record<
     icon: TrafficCone,
     iconBg: 'border-cyan-500/25 bg-cyan-500/15 text-cyan-300',
     highlightRing: 'border-cyan-400/70 shadow-[0_0_24px_-6px_rgba(34,211,238,0.55)]',
+  },
+  hospital: {
+    name: 'Hospital Agent',
+    role: 'Bed capacity, eligibility, reservation & admission',
+    icon: Hospital,
+    iconBg: 'border-sky-500/25 bg-sky-500/15 text-sky-300',
+    highlightRing: 'border-sky-400/70 shadow-[0_0_24px_-6px_rgba(56,189,248,0.55)]',
+  },
+  fire: {
+    name: 'Fire & Rescue Agent',
+    role: 'Fire station dispatch, routing & containment',
+    icon: Flame,
+    iconBg: 'border-orange-500/25 bg-orange-500/15 text-orange-300',
+    highlightRing: 'border-orange-400/70 shadow-[0_0_24px_-6px_rgba(251,146,60,0.55)]',
+  },
+  weather: {
+    name: 'Weather Agent',
+    role: 'Flood hazard assessment & district advisories',
+    icon: CloudRain,
+    iconBg: 'border-blue-500/25 bg-blue-500/15 text-blue-300',
+    highlightRing: 'border-blue-400/70 shadow-[0_0_24px_-6px_rgba(96,165,250,0.55)]',
+  },
+  infrastructure: {
+    name: 'Infrastructure Agent',
+    role: 'Road accessibility, damage & recovery tracking',
+    icon: Wrench,
+    iconBg: 'border-purple-500/25 bg-purple-500/15 text-purple-300',
+    highlightRing: 'border-purple-400/70 shadow-[0_0_24px_-6px_rgba(192,132,252,0.55)]',
   },
   waste: {
     name: 'Waste Management',

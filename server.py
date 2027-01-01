@@ -44,6 +44,7 @@ def run_agents(request: AgentRunRequest):
             request.coordinated,
             request.emergency_location,
             request.profile,
+            patient_severity=request.patient_severity,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

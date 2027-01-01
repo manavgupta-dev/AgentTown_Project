@@ -24,6 +24,14 @@ from agents.crises import (
 )
 from agents.electricity import ElectricityAgent
 from agents.emergency import EmergencyAgent
+from agents.fire import FireRescueAgent
+from agents.hospital import (
+    DEFAULT_PATIENT_SEVERITY,
+    HospitalAgent,
+    Reservation,
+    resolve_required_pool,
+)
+from agents.infrastructure import InfrastructureAgent
 from agents.map_data import (
     CLASSIC_PROFILE,
     DEFAULT_CITY_PROFILE,
@@ -32,6 +40,7 @@ from agents.map_data import (
 )
 from agents.traffic import TrafficAgent
 from agents.waste import WasteAgent
+from agents.weather import WeatherAgent
 
 
 CRISIS_CONFIGS = CLASSIC_PROFILE.to_crisis_configs()
@@ -305,12 +314,16 @@ def run_agent_simulation(
     coordinated: bool,
     emergency_location: str | None = None,
     profile_id: str = DEFAULT_CITY_PROFILE,
+    patient_severity: str = DEFAULT_PATIENT_SEVERITY,
     *,
     _override_closed_roads: frozenset[str] | None = None,
     _override_unavailable_hospitals: frozenset[str] | None = None,
+    _override_exhausted_icu: frozenset[str] | None = None,
+    _override_exhausted_general: frozenset[str] | None = None,
 ) -> dict:
     profile = get_city_profile(profile_id)
     cdef = get_crisis_definition(profile, crisis_name)
+    required_pool = resolve_required_pool(patient_severity)
 
     location_key = emergency_location or profile.default_emergency_district
     if location_key not in profile.emergency_locations:
@@ -350,12 +363,19 @@ def run_agent_simulation(
         unavailable_hospitals=unavailable_hospitals,
         fire_junction=cdef.fire_junction,
         traffic_mitigation_active=traffic_mitigation_active,
+        patient_severity=patient_severity,
+        exhausted_icu_hospitals=_override_exhausted_icu or frozenset(),
+        exhausted_general_hospitals=_override_exhausted_general or frozenset(),
     )
 
     emergency = EmergencyAgent()
     electricity = ElectricityAgent()
     traffic = TrafficAgent()
     waste = WasteAgent()
+    hospital_agent = HospitalAgent()
+    fire_agent = FireRescueAgent()
+    weather_agent = WeatherAgent()
+    infra_agent = InfrastructureAgent()
     coordinator = CityCoordinator()
 
     reports = {
@@ -372,6 +392,31 @@ def run_agent_simulation(
         )
     else:
         backup_target = electricity.allocate_independently(proposals)
+
+    # Fresh per-simulation hospital resource states (never mutates shared profiles)
+    hosp_states = hospital_agent.init_states(context, backup_target=backup_target)
+    hospital_states_initial = [
+        hosp_states[h["junction"]].to_dict() for h in profile.hospitals
+    ]
+    hospital_report = hospital_agent.propose(context)
+    reservations: dict[str, Reservation] = {}
+    mission_id = "mission-1"
+
+    # Specialized Batch 1 agents (additive, zero duplicated routing penalties)
+    fire_response = fire_agent.respond(
+        context, backup_target, traffic, fire_label=cdef.fire_label
+    )
+    fire_report = fire_agent.propose(context)
+    fire_report.message = fire_response["message"]
+
+    weather_assessment = weather_agent.assess(context)
+    weather_report = weather_agent.propose(context)
+
+    infra_assessment = infra_agent.assess(
+        context, backup_target, fire_response=fire_response
+    )
+    infra_report = infra_agent.propose(context)
+    infra_report.message = infra_assessment["message"]
 
     # Track actual applied interventions & unresolved hazards honestly
     applied_interventions: list[str] = []
@@ -412,7 +457,46 @@ def run_agent_simulation(
         failure_reason = (
             f"No open route from any ambulance station to {patient_label} ({patient_junction})."
             if station_choice is None
-            else f"No reachable, powered, accepting hospital is available from {patient_label} ({patient_junction})."
+            else f"No reachable, powered, accepting hospital with available {required_pool.upper()} beds from {patient_label} ({patient_junction})."
+        )
+        hospital_evaluations_fail = []
+        for hosp in profile.hospitals:
+            st_h = hosp_states[hosp["junction"]]
+            elig, rcode, rtext = hospital_agent.evaluate_eligibility(st_h, required_pool)
+            hr = (
+                traffic.find_route(hosp["junction"], context, backup_target, start=patient_junction)
+                if elig and station_choice is not None
+                else None
+            )
+            if elig and hr is None:
+                elig = False
+                rcode = "no_route"
+                rtext = f"Unavailable: no open route from {patient_junction} to {st_h.name}."
+            hospital_evaluations_fail.append(
+                {
+                    "hospital_id": st_h.id,
+                    "hospital_name": st_h.name,
+                    "junction": st_h.junction,
+                    "eligible": elig,
+                    "selected": False,
+                    "reason_code": rcode,
+                    "reason_text": rtext,
+                    "travel_minutes": hr[2] if hr is not None else None,
+                    "required_pool": required_pool,
+                    "available_required_beds": st_h.pool(required_pool).available,
+                    "status_badge": st_h.status_badge,
+                }
+            )
+        hospital_report.status = "DONE"
+        hospital_report.message = f"No eligible hospital could accept a {patient_severity.upper()} ({required_pool.upper()}) patient."
+        failed_reservation = Reservation(
+            mission_id=mission_id,
+            hospital_id="",
+            hospital_name="",
+            hospital_junction="",
+            required_resource=required_pool,
+            status="rejected",
+            reason=failure_reason,
         )
         unresolved_hazards.append(failure_reason)
         reports["emergency"].status = "ERROR"
@@ -438,6 +522,8 @@ def run_agent_simulation(
             input_facts={
                 "crisis": crisis_name,
                 "patient_junction": patient_junction,
+                "patient_severity": patient_severity,
+                "required_resource": required_pool,
                 "closed_roads": sorted(closed_roads),
                 "unavailable_hospitals": sorted(unavailable_hospitals),
             },
@@ -474,6 +560,21 @@ def run_agent_simulation(
             "source_model": profile.source_model,
             "crisis": crisis_name,
             "crisis_meta": cdef.to_public_dict(),
+            "patient_severity": patient_severity,
+            "required_resource": required_pool,
+            "hospital_agent": asdict(hospital_report),
+            "hospital_states_initial": hospital_states_initial,
+            "hospital_states_final": [
+                hosp_states[h["junction"]].to_dict() for h in profile.hospitals
+            ],
+            "hospital_evaluations": hospital_evaluations_fail,
+            "reservation": failed_reservation.to_dict(),
+            "fire_agent": asdict(fire_report),
+            "fire_response": fire_response,
+            "weather_agent": asdict(weather_report),
+            "weather_assessment": weather_assessment,
+            "infrastructure_agent": asdict(infra_report),
+            "infrastructure_assessment": infra_assessment,
             "mission_status": "failed",
             "failure_reason": failure_reason,
             "coordinated": coordinated,
@@ -523,6 +624,65 @@ def run_agent_simulation(
 
     destination, hospital_name, stage2 = hospital_choice
     stage2_nodes, stage2_roads, stage2_raw_minutes = stage2
+
+    # Hospital Agent reservation -> admission lifecycle (duplicate & overflow safe)
+    dest_state = hosp_states[destination]
+    reservation = hospital_agent.reserve(
+        dest_state, mission_id, required_pool, reservations
+    )
+    if reservation.status != "reserved":
+        raise ValueError(f"Hospital reservation failed: {reservation.reason}")
+    hospital_agent.admit(dest_state, reservation)
+
+    hospital_evaluations = []
+    for hosp in profile.hospitals:
+        st_h = hosp_states[hosp["junction"]]
+        # Evaluate eligibility against pre-admission initial capacity
+        init_h = next(
+            (x for x in hospital_states_initial if x["junction"] == hosp["junction"]),
+            st_h.to_dict(),
+        )
+        elig, rcode, rtext = hospital_agent.evaluate_eligibility(
+            hospital_agent.init_states(context, backup_target=backup_target)[hosp["junction"]],
+            required_pool,
+        )
+        hr = (
+            traffic.find_route(hosp["junction"], context, backup_target, start=patient_junction)
+            if elig
+            else None
+        )
+        if elig and hr is None:
+            elig = False
+            rcode = "no_route"
+            rtext = f"Unavailable: no open route from {patient_junction} to {st_h.name}."
+        hospital_evaluations.append(
+            {
+                "hospital_id": st_h.id,
+                "hospital_name": st_h.name,
+                "junction": st_h.junction,
+                "eligible": elig,
+                "selected": hosp["junction"] == destination,
+                "reason_code": rcode,
+                "reason_text": rtext,
+                "travel_minutes": hr[2] if hr is not None else None,
+                "required_pool": required_pool,
+                "available_required_beds": init_h[required_pool]["available"],
+                "status_badge": st_h.status_badge,
+            }
+        )
+
+    hospital_report.status = "DONE"
+    hospital_report.message = (
+        f"Reserved and admitted 1 {required_pool.upper()} patient ({patient_severity}) "
+        f"at {hospital_name} ({dest_state.pool(required_pool).occupied}/{dest_state.pool(required_pool).total} occupied)."
+    )
+    hospital_report.proposal = (
+        f"Allocated {required_pool.upper()} bed at {hospital_name}; "
+        f"{dest_state.pool(required_pool).available} remaining."
+    )
+    hospital_states_final = [
+        hosp_states[h["junction"]].to_dict() for h in profile.hospitals
+    ]
 
     # Waste delay evaluated ONCE across the combined mission corridor
     corridor_roads = list(dict.fromkeys(stage1_roads + stage2_roads))
@@ -1107,6 +1267,98 @@ def run_agent_simulation(
         outcome=f"Planned total mission time: {arrival_minutes} min.",
     )
 
+    add_decision(
+        source_agent="hospital",
+        target_agent="emergency",
+        decision_type="bed_reservation",
+        summary=f"Reserved 1 {required_pool.upper()} bed at {hospital_name} ({destination}) for {patient_severity} patient.",
+        input_facts={
+            "mission_id": mission_id,
+            "patient_severity": patient_severity,
+            "required_resource": required_pool,
+            "hospital_id": dest_state.id,
+        },
+        selected_action=f"reserve_bed:{required_pool}:{destination}",
+        reason=f"Selected eligible hospital satisfies power, admission, and {required_pool.upper()} capacity constraints.",
+        affected_facilities=[dest_state.id],
+        outcome="reserved",
+    )
+
+    add_decision(
+        source_agent="hospital",
+        target_agent="emergency",
+        decision_type="patient_admission",
+        summary=f"Admitted {patient_severity} patient into {required_pool.upper()} bed at {hospital_name}.",
+        input_facts={
+            "mission_id": mission_id,
+            "hospital_id": dest_state.id,
+            "required_resource": required_pool,
+            "occupied_after": dest_state.pool(required_pool).occupied,
+            "total_capacity": dest_state.pool(required_pool).total,
+        },
+        selected_action=f"admit_patient:{required_pool}:{destination}",
+        reason="Converted mission reservation to occupied bed upon completed simulated transport.",
+        affected_facilities=[dest_state.id],
+        outcome="admitted",
+    )
+
+    if fire_response["active"]:
+        add_decision(
+            source_agent="fire",
+            target_agent="traffic" if coordinated else None,
+            decision_type="fire_response",
+            summary=fire_response["message"],
+            input_facts={
+                "incident_junction": fire_response["incident_junction"] or "",
+                "station_junction": fire_response["station_junction"] or "none",
+                "status": fire_response["status"],
+            },
+            selected_action=(
+                f"dispatch_fire:{fire_response['station_junction']}"
+                if fire_response["station_junction"]
+                else f"fire_response:{fire_response['status']}"
+            ),
+            reason="Evaluated nearest reachable fire station via shared Dijkstra graph router.",
+            affected_roads=fire_response["route_roads"],
+            affected_facilities=[fire_response["station_id"]] if fire_response["station_id"] else [],
+            outcome=fire_response["status"],
+        )
+
+    if weather_assessment["active"]:
+        add_decision(
+            source_agent="weather",
+            target_agent="infrastructure" if coordinated else "traffic",
+            decision_type="weather_assessment",
+            summary=weather_assessment["message"],
+            input_facts={
+                "severity": weather_assessment["severity"],
+                "affected_districts": weather_assessment["affected_districts"],
+                "flood_closed_roads": weather_assessment["flood_closed_roads"],
+            },
+            selected_action="publish_flood_advisory",
+            reason="Weather assessment reuses existing flood road states with zero duplicated penalties.",
+            affected_roads=weather_assessment["flood_closed_roads"] + weather_assessment["partial_flood_roads"],
+            outcome=weather_assessment["severity"],
+        )
+
+    add_decision(
+        source_agent="infrastructure",
+        target_agent="traffic" if coordinated else None,
+        decision_type="infrastructure_assessment",
+        summary=infra_assessment["message"],
+        input_facts={
+            "status": infra_assessment["status"],
+            "open_roads": infra_assessment["open_roads_count"],
+            "closed_roads": infra_assessment["closed_roads_count"],
+            "pending_recovery": infra_assessment["pending_recovery"],
+        },
+        selected_action="assess_accessibility_and_recovery",
+        reason="Tracks accessible roads, affected facilities, and honest pending vs. resolved interventions.",
+        affected_roads=infra_assessment["closed_roads"],
+        affected_facilities=infra_assessment["affected_facilities"],
+        outcome=infra_assessment["status"],
+    )
+
     mission_record = EmergencyMission(
         id="mission-1",
         vehicle_id="ambulance-1",
@@ -1171,6 +1423,19 @@ def run_agent_simulation(
         "source_model": profile.source_model,
         "crisis": crisis_name,
         "crisis_meta": cdef.to_public_dict(),
+        "patient_severity": patient_severity,
+        "required_resource": required_pool,
+        "hospital_agent": asdict(hospital_report),
+        "hospital_states_initial": hospital_states_initial,
+        "hospital_states_final": hospital_states_final,
+        "hospital_evaluations": hospital_evaluations,
+        "reservation": reservation.to_dict(),
+        "fire_agent": asdict(fire_report),
+        "fire_response": fire_response,
+        "weather_agent": asdict(weather_report),
+        "weather_assessment": weather_assessment,
+        "infrastructure_agent": asdict(infra_report),
+        "infrastructure_assessment": infra_assessment,
         "mission_status": "succeeded",
         "failure_reason": None,
         "coordinated": coordinated,

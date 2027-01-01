@@ -1,7 +1,13 @@
 import { formatBackupTarget } from './formatters';
 import type { AgentId, AgentRunResponse, SimulationEvent } from '../types/city';
 
-export type CityActorId = AgentId | 'coordinator';
+export type CityActorId =
+  | AgentId
+  | 'hospital'
+  | 'fire'
+  | 'weather'
+  | 'infrastructure'
+  | 'coordinator';
 
 export interface ParsedSimulationEvent {
   index: number;
@@ -74,6 +80,38 @@ export const ACTOR_META: Record<
     color: '#34d399',
     badgeBg: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     border: 'border-emerald-500/35',
+  },
+  hospital: {
+    name: 'Hospital Agent',
+    shortName: 'Hospital',
+    role: 'Bed capacity, eligibility, reservation & admission',
+    color: '#38bdf8',
+    badgeBg: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    border: 'border-sky-500/35',
+  },
+  fire: {
+    name: 'Fire & Rescue Agent',
+    shortName: 'Fire & Rescue',
+    role: 'Fire station dispatch, routing & containment',
+    color: '#fb923c',
+    badgeBg: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+    border: 'border-orange-500/35',
+  },
+  weather: {
+    name: 'Weather Agent',
+    shortName: 'Weather',
+    role: 'Flood hazard assessment & district advisories',
+    color: '#60a5fa',
+    badgeBg: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+    border: 'border-blue-500/35',
+  },
+  infrastructure: {
+    name: 'Infrastructure Agent',
+    shortName: 'Infrastructure',
+    role: 'Road accessibility, damage & recovery tracking',
+    color: '#c084fc',
+    badgeBg: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+    border: 'border-purple-500/35',
   },
 };
 
