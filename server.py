@@ -1,7 +1,6 @@
 import networkx as nx
 import asyncio
 from pathlib import Path
-from typing import Literal
 from fastapi import FastAPI, HTTPException
 from city_data import roads, closed_roads, hospitals, electricity
 from city_data import junctions
@@ -11,6 +10,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from agents.contracts import ScenarioConfig
 from simulation import get_simulation_map, run_agent_simulation
 
 
@@ -18,10 +18,9 @@ from simulation import get_simulation_map, run_agent_simulation
 app = FastAPI()
 
 
-class AgentRunRequest(BaseModel):
-    crisis: Literal["normal", "blackout", "closure", "both"] = "normal"
-    coordinated: bool = True
-    emergency_location: Literal["north", "central", "south"] = "central"
+class AgentRunRequest(ScenarioConfig):
+    """Backward-compatible alias of the versioned ScenarioConfig contract."""
+    pass
 
 
 @app.get("/")

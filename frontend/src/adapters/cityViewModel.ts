@@ -10,10 +10,14 @@
  */
 
 import type {
+  AgentDecisionRecordContract,
   AgentMapResponse,
   AgentRunResponse,
+  CrisisRecordContract,
   CrisisScenario,
   EmergencyDistrict,
+  EmergencyMissionContract,
+  SimulationMetricsContract,
 } from '../types/city';
 
 export interface CityJunctionVM {
@@ -80,6 +84,7 @@ export interface DecorativeLayerHints {
 }
 
 export interface CityViewModel {
+  schemaVersion: string;
   sourceModel: '9-junction-agent-simulator';
   missionId: number;
   junctions: CityJunctionVM[];
@@ -98,6 +103,14 @@ export interface CityViewModel {
     combinedNodes: string[];
     combinedRoads: string[];
   };
+  /** Multi-mission collection populated from snapshot.missions when available. */
+  missions: EmergencyMissionContract[];
+  /** Active structured crises populated from snapshot.crises when available. */
+  crises: CrisisRecordContract[];
+  /** Structured rule-based agent decisions populated from snapshot.decisions. */
+  decisions: AgentDecisionRecordContract[];
+  /** Optional snapshot metrics summary. */
+  metrics: SimulationMetricsContract | null;
   crisis: CityCrisisVM;
   waste: CityWasteVM;
   decorative: DecorativeLayerHints;
@@ -159,10 +172,15 @@ export function buildCityViewModel(params: {
     matchedLoc?.label ??
     DISTRICT_FALLBACK_LABEL[emergencyDistrict];
 
-  const stage1Nodes = result?.mission?.stage1.nodes ?? [];
-  const stage1Roads = result?.mission?.stage1.roads ?? [];
-  const stage2Nodes = result?.mission?.stage2.nodes ?? [];
-  const stage2Roads = result?.mission?.stage2.roads ?? [];
+  const primaryMission = result?.snapshot?.missions[0];
+  const stage1Nodes =
+    primaryMission?.response_route.nodes ?? result?.mission?.stage1.nodes ?? [];
+  const stage1Roads =
+    primaryMission?.response_route.roads ?? result?.mission?.stage1.roads ?? [];
+  const stage2Nodes =
+    primaryMission?.transport_route.nodes ?? result?.mission?.stage2.nodes ?? [];
+  const stage2Roads =
+    primaryMission?.transport_route.roads ?? result?.mission?.stage2.roads ?? [];
 
   const stage1NodeSet = new Set(stage1Nodes);
   const stage2NodeSet = new Set(stage2Nodes);
@@ -234,6 +252,7 @@ export function buildCityViewModel(params: {
   }));
 
   return {
+    schemaVersion: result?.snapshot?.schema_version ?? map.schema_version ?? '1.0',
     sourceModel: '9-junction-agent-simulator',
     missionId,
     junctions,
@@ -246,20 +265,30 @@ export function buildCityViewModel(params: {
       label: patientLabel,
     },
     mission: {
-      hasResult: Boolean(result?.mission),
+      hasResult: Boolean(primaryMission || result?.mission),
       stage1: {
         nodes: stage1Nodes,
         roads: stage1Roads,
-        minutes: result?.mission?.stage1.minutes ?? null,
+        minutes:
+          primaryMission?.response_route.minutes ??
+          result?.mission?.stage1.minutes ??
+          null,
       },
       stage2: {
         nodes: stage2Nodes,
         roads: stage2Roads,
-        minutes: result?.mission?.stage2.minutes ?? null,
+        minutes:
+          primaryMission?.transport_route.minutes ??
+          result?.mission?.stage2.minutes ??
+          null,
       },
       combinedNodes: result?.route.nodes ?? [],
       combinedRoads: result?.route.roads ?? [],
     },
+    missions: result?.snapshot?.missions ?? [],
+    crises: result?.snapshot?.crises ?? [],
+    decisions: result?.snapshot?.decisions ?? [],
+    metrics: result?.snapshot?.metrics ?? null,
     crisis: {
       isBlackout,
       closedRoads,

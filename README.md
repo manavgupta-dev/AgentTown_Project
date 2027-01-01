@@ -139,4 +139,58 @@ npm.cmd --prefix frontend run build
 - Animation playback runs over a fixed visual sequence (`~6.4s`) distinct from simulated mission minutes.
 - Session run history in Advanced Mode is stored in memory only (clears on page refresh).
 - The legacy `agenttown_demo.html` page remains functional using the combined `route` field, though it does not render Stage 1/Stage 2 colors or the patient pickup marker.
-- FastAPI CORS allows `http://localhost:5173` and `http://localhost:3000`; use `localhost` when opening the Vite dev server.
+- FastAPI CORS allows `http://localhost:5173`, `http://localhost:3000`, `http://127.0.0.1:5173`, and `http://127.0.0.1:3000`.
+
+---
+
+## Versioned Simulation Data Contract (`schema_version: "2.0"`)
+
+AgentTown 2.0 defines a Pydantic v2 contract in `agents/contracts.py` (`CitySnapshot`, `CityGraph`, `CrisisRecord`, `ScenarioConfig`, `EmergencyMission`, `AgentDecisionRecord`, `SimulationMetrics`) scoped explicitly to **`source_model: "9-junction-agent-simulator"`**.
+
+- **Additive compatibility**: `POST /agents/run` keeps every existing top-level field unchanged (`route`, `mission`, `arrival_minutes`, `agents`, `events`, `summary`, etc.) and adds `schema_version`, `source_model`, and `snapshot`. `GET /agents/map` adds `schema_version` and `source_model`.
+- **Strict validation**: `ScenarioConfig` uses `extra="forbid"`, explicitly rejecting unknown/unsupported crisis parameters with HTTP `422`.
+- **Structured agent decisions**: `snapshot.decisions[]` records deterministic, sequential rule-based decisions (`source_agent`, optional `target_agent`, `decision_type`, `input_facts`, `selected_action`, `reason`, `affected_roads`, `affected_facilities`, real evaluated `alternatives[]`, and `outcome`). No fabricated conversations, confidence scores, or LLM reasoning claims.
+- **Model separation**: the legacy 4-junction model (`city_data.py` / `/city` / `/ws`) remains strictly separate because road IDs `R2`–`R4` connect different junctions in each graph.
+- **Backend authority & shared rendering**: Python remains the sole source of truth. On the frontend, `frontend/src/adapters/cityViewModel.ts` normalizes responses for both the current 2.5D SVG city and a future lazy-loaded 3D renderer, and `frontend/src/hooks/useMissionPlayback.ts` owns a single mission animation controller so a shared parent can keep both renderers synchronized.
+
+Example request (`POST /agents/run`):
+
+```json
+{ "crisis": "blackout", "coordinated": true, "emergency_location": "north" }
+```
+
+Representative additive `snapshot` excerpt:
+
+```json
+{
+  "schema_version": "2.0",
+  "source_model": "9-junction-agent-simulator",
+  "missions": [
+    {
+      "id": "mission-1",
+      "vehicle_id": "ambulance-1",
+      "patient_junction": "A2",
+      "destination_hospital_id": "hospital-a3",
+      "response_minutes": 5,
+      "pickup_minutes": 2,
+      "transport_minutes": 5,
+      "total_minutes": 12,
+      "outcome": "planned"
+    }
+  ],
+  "decisions": [
+    {
+      "id": "dec-4",
+      "sequence": 4,
+      "source_agent": "coordinator",
+      "target_agent": "electricity",
+      "decision_type": "backup_allocation",
+      "selected_action": "allocate_backup:North Hospital",
+      "alternatives": [
+        { "option": "North Hospital", "total_minutes": 12, "reachable": true, "selected": true },
+        { "option": "traffic signals", "total_minutes": 16, "reachable": true, "selected": false }
+      ]
+    }
+  ]
+}
+```

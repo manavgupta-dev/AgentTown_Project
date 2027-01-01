@@ -1,7 +1,9 @@
 import unittest
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from agents.base import Agent, CityContext
+from agents.contracts import CitySnapshot, ScenarioConfig
 from agents.electricity import ElectricityAgent
 from agents.emergency import EmergencyAgent
 from agents.map_data import PICKUP_MINUTES, get_city_map
@@ -192,6 +194,81 @@ class LegacyApiHardeningTests(unittest.TestCase):
         sim = run_agent_simulation("both", coordinated=True, emergency_location="north")
         self.assertEqual(sim["destination"]["hospital"], "North Hospital")
         self.assertEqual(sim["arrival_minutes"], 24)
+
+
+class SimulationContractTests(unittest.TestCase):
+    def test_scenario_config_rejects_unsupported_fields_and_values(self):
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(crisis="flooding")  # type: ignore[arg-type]
+        with self.assertRaises(ValidationError):
+            ScenarioConfig(crisis="normal", hospital_capacity=10)  # type: ignore[call-arg]
+
+    def test_snapshot_validates_for_all_24_combinations(self):
+        for loc in ("north", "central", "south"):
+            for crisis in ("normal", "closure", "blackout", "both"):
+                for coordinated in (True, False):
+                    with self.subTest(loc=loc, crisis=crisis, coord=coordinated):
+                        raw = run_agent_simulation(crisis, coordinated, loc)
+                        self.assertEqual(raw["schema_version"], "2.0")
+                        self.assertEqual(raw["source_model"], "9-junction-agent-simulator")
+                        snap = CitySnapshot.model_validate(raw["snapshot"])
+
+                        # Valid graph endpoints & facility references
+                        j_ids = {j.id for j in snap.graph.junctions}
+                        r_ids = {r.id for r in snap.graph.roads}
+                        f_ids = {f.id for f in snap.graph.facilities}
+                        self.assertEqual(len(j_ids), 9)
+                        self.assertEqual(len(r_ids), 12)
+                        for road in snap.graph.roads:
+                            self.assertIn(road.start, j_ids)
+                            self.assertIn(road.end, j_ids)
+                        for fac in snap.graph.facilities:
+                            self.assertIn(fac.junction, j_ids)
+
+                        # Mission invariants match top-level legacy fields
+                        self.assertEqual(len(snap.missions), 1)
+                        mission = snap.missions[0]
+                        self.assertEqual(mission.outcome, "planned")
+                        self.assertEqual(mission.total_minutes, raw["arrival_minutes"])
+                        self.assertEqual(
+                            mission.total_minutes,
+                            mission.response_minutes
+                            + mission.pickup_minutes
+                            + mission.transport_minutes,
+                        )
+                        self.assertIn(mission.destination_hospital_id, f_ids)
+                        self.assertEqual(mission.destination_junction, raw["destination"]["junction"])
+
+                        # Structured decisions are sequential, valid, and consistent
+                        sequences = [d.sequence for d in snap.decisions]
+                        self.assertEqual(sequences, list(range(1, len(snap.decisions) + 1)))
+                        self.assertTrue(any(d.decision_type == "hospital_selection" for d in snap.decisions))
+                        self.assertTrue(any(d.decision_type == "route_calculation" for d in snap.decisions))
+                        self.assertTrue(any(d.decision_type == "waste_corridor" for d in snap.decisions))
+                        for d in snap.decisions:
+                            for rid in d.affected_roads:
+                                self.assertIn(rid, r_ids)
+                            for fid in d.affected_facilities:
+                                self.assertIn(fid, f_ids)
+
+    def test_decision_alternatives_match_actual_outcomes(self):
+        res = run_agent_simulation("blackout", coordinated=True, emergency_location="north")
+        snap = CitySnapshot.model_validate(res["snapshot"])
+        alloc = next(d for d in snap.decisions if d.decision_type == "backup_allocation")
+        self.assertEqual(alloc.source_agent, "coordinator")
+        self.assertEqual(alloc.target_agent, "electricity")
+        selected = [alt for alt in alloc.alternatives if alt.selected]
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].option, res["backup_target"])
+        self.assertEqual(selected[0].total_minutes, res["arrival_minutes"])
+
+    def test_modern_and_legacy_models_remain_explicitly_separated(self):
+        agent_map = server.get_agent_map()
+        legacy_city = server.get_city()
+        self.assertEqual(agent_map["source_model"], "9-junction-agent-simulator")
+        self.assertEqual(len(agent_map["junctions"]), 9)
+        self.assertEqual(len(legacy_city["junctions"]), 4)
+        self.assertNotIn("source_model", legacy_city)
 
 
 if __name__ == "__main__":

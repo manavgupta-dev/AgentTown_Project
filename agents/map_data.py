@@ -43,6 +43,8 @@ WASTE_BLOCKED_ROADS = frozenset({"R10"})
 
 def get_city_map() -> dict:
     return {
+        "schema_version": "2.0",
+        "source_model": "9-junction-agent-simulator",
         "junctions": [
             {"id": junction, **coordinates}
             for junction, coordinates in JUNCTIONS.items()
